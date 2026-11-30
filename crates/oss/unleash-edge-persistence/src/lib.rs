@@ -81,7 +81,7 @@ pub fn create_once_off_persist(
     })
 }
 
-async fn save_known_tokens(
+pub async fn save_known_tokens(
     token_cache: &Arc<DashMap<String, EdgeToken>>,
     persister: &Arc<dyn EdgePersistence>,
 ) {

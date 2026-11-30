@@ -192,6 +192,7 @@ pub async fn configure_server(args: CliArgs) -> EdgeResult<(Router, Vec<Backgrou
 
                 metrics_interval_seconds: edge_args.metrics_interval_seconds as i64,
                 token_revalidation_interval_seconds: edge_args.token_revalidation_interval_seconds,
+                token_limits: edge_args.token_limits.into(),
                 prometheus_remote_write_url: edge_args.prometheus_remote_write_url.clone(),
                 prometheus_push_interval: edge_args.prometheus_push_interval,
                 prometheus_headers: edge_args.parsed_prometheus_headers(),

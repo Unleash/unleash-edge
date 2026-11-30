@@ -148,6 +148,14 @@ Run in edge mode
   a token
 
   Default value: `3600`
+* `--max-token-length <MAX_TOKEN_LENGTH>` — Tokens longer than this many characters are dropped without being validated
+  upstream or cached
+
+  Default value: `512`
+* `--max-tokens-per-validate <MAX_TOKENS_PER_VALIDATE>` — The most tokens a single request to /edge/validate may
+  contain. Larger requests are rejected with 400 Bad Request
+
+  Default value: `100`
 * `-t`, `--tokens <TOKENS>` — Get data for these client tokens at startup. Accepts comma-separated list of tokens. Hot
   starts your feature cache
 * `-p`, `--pretrusted-tokens <PRETRUSTED_TOKENS>` — Set a list of frontend tokens that Edge will always trust. These

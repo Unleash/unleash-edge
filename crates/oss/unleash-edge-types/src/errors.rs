@@ -119,6 +119,7 @@ pub enum EdgeError {
     TlsError(String),
     TokenParseError(String),
     TokenValidationError(StatusCode),
+    TooManyTokens { max: usize, received: usize },
     SocketBindError(String),
     TracingInitError(String),
     HmacSignatureError,
@@ -173,6 +174,10 @@ impl Display for EdgeError {
             EdgeError::ClientBuildError(e) => write!(f, "Failed to build client {e:?}"),
             EdgeError::InvalidServerUrl(msg) => write!(f, "Failed to parse server url: [{msg}]"),
             EdgeError::EdgeTokenError => write!(f, "Edge token error"),
+            EdgeError::TooManyTokens { max, received } => write!(
+                f,
+                "Too many tokens in one validation request: received {received}, at most {max} allowed"
+            ),
             EdgeError::EdgeTokenParseError => write!(f, "Failed to parse token response"),
             EdgeError::EdgeMetricsRequestError(status_code, message) => {
                 write!(
@@ -310,6 +315,11 @@ impl IntoResponse for EdgeError {
             EdgeError::InvalidEtag => Response::builder().status(self.status_code()).body(Body::from(json!({
                 "explanation": "Failed to parse ETag header"
             }).to_string())),
+            EdgeError::TooManyTokens { max, received } => Response::builder().status(self.status_code()).body(Body::from(json!({
+                "explanation": format!("Too many tokens in one validation request: received {received}, at most {max} allowed"),
+                "max": max,
+                "received": received
+            }).to_string())),
             EdgeError::SocketBindError(_) => Response::builder().status(self.status_code()).body(Body::empty()),
             EdgeError::TracingInitError(msg) => Response::builder().status(self.status_code()).body(Body::from(json!({
                 "explanation": format!("Failed to instantiate tracing with error message: {msg}")
@@ -338,6 +348,7 @@ impl EdgeError {
             EdgeError::PersistenceError(_) => StatusCode::INTERNAL_SERVER_ERROR,
             EdgeError::JsonParseError(_) => StatusCode::INTERNAL_SERVER_ERROR,
             EdgeError::EdgeTokenError => StatusCode::BAD_REQUEST,
+            EdgeError::TooManyTokens { .. } => StatusCode::BAD_REQUEST,
             EdgeError::EdgeTokenParseError => StatusCode::BAD_REQUEST,
             EdgeError::TokenValidationError(status_code) => *status_code,
             EdgeError::AuthorizationPending => StatusCode::UNAUTHORIZED,
