@@ -308,26 +308,38 @@ fn filter_unique_tokens(tokens: &[TokenRefresh]) -> Vec<TokenRefresh> {
 }
 
 pub fn anonymize_token(edge_token: &EdgeToken) -> EdgeToken {
-    let parts: Vec<&str> = edge_token.token.split([':', '.', '_']).collect();
-
-    let secret = match parts.as_slice() {
-        [environment, projects, hash] => {
-            format!(
-                "{environment}:{projects}.{}****{}",
-                &hash[..6],
-                &hash[hash.len() - 6..]
-            )
-        }
-        [environment, projects, version, selector, _secret] => {
-            format!("{environment}:{projects}.{version}_{selector}")
-        }
-        _ => edge_token.token.to_string(),
-    };
-
     EdgeToken {
-        token: secret,
+        token: redacted_token(&edge_token.token).unwrap_or_else(|| "[redacted]".into()),
         ..edge_token.clone()
     }
+}
+
+fn redacted_token(token: &str) -> Option<String> {
+    let (projects, rest) = token.split_once(':')?;
+    let (environment, credential) = rest.split_once('.')?;
+    if projects.is_empty() || environment.is_empty() || environment.contains(':') {
+        return None;
+    }
+
+    let is_base64url = |part: &str| {
+        part.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    };
+    if let Some(v2) = credential.strip_prefix("v2_") {
+        // The selector is 22 bytes and can itself contain underscores.
+        let (selector, suffix) = v2.split_at_checked(22)?;
+        let secret = suffix.strip_prefix('_')?;
+        return (secret.len() == 43 && is_base64url(selector) && is_base64url(secret))
+            .then(|| format!("{projects}:{environment}.v2_{selector}"));
+    }
+
+    (credential.len() > 12 && is_base64url(credential)).then(|| {
+        format!(
+            "{projects}:{environment}.{}****{}",
+            &credential[..6],
+            &credential[credential.len() - 6..]
+        )
+    })
 }
 
 pub struct RequestTokensArg {
@@ -367,23 +379,38 @@ mod tests {
     #[test]
     fn anonymize_token_strips_legacy_token_secret() {
         let token = crate::EdgeToken {
-            token: "*:development.abcdefghijklmnopqrstuvwxyz123456".to_string(),
+            token: "my_project.eu:dev_env.abcdefghijklmnopqrstuvwxyz123456".to_string(),
             ..Default::default()
         };
         let anonymized = anonymize_token(&token);
-        assert_eq!(
-            anonymized.token,
-            "*:development.abcdef****123456".to_string()
-        );
+        assert_eq!(anonymized.token, "my_project.eu:dev_env.abcdef****123456");
     }
 
     #[test]
     fn anonymize_token_strips_new_token_secret() {
         let token = crate::EdgeToken {
-            token: "*:development.v2_selector_abcdefghijklmnopqrstuvwxyz123456".to_string(),
+            token: "my_project.eu:dev_env.v2_abcdefghijklmnopqrst_Q_abcdefghijklmnopqrstuvwxyz_0123456789ABCDEF".to_string(),
             ..Default::default()
         };
         let anonymized = anonymize_token(&token);
-        assert_eq!(anonymized.token, "*:development.v2_selector".to_string());
+        assert_eq!(
+            anonymized.token,
+            "my_project.eu:dev_env.v2_abcdefghijklmnopqrst_Q"
+        );
+    }
+
+    #[test]
+    fn anonymize_token_fully_redacts_unrecognized_tokens() {
+        for token in [
+            "opaque-secret",
+            "*.development:trusted-secret",
+            "*:development.short",
+            "*:development.123456789012",
+            "*:development.秘密秘密秘密秘密",
+            "*:development.v2_selector_malformedsecret",
+        ] {
+            let token = EdgeToken::no_project_or_environment(token);
+            assert_eq!(anonymize_token(&token).token, "[redacted]");
+        }
     }
 }
