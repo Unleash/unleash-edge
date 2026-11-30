@@ -232,28 +232,29 @@ mod tests {
         use aws_sdk_s3 as s3;
         use aws_sdk_s3::config::Credentials;
         use aws_sdk_s3::config::SharedCredentialsProvider;
+
         use std::str::FromStr;
-        use testcontainers::ContainerAsync;
-        use testcontainers::{ImageExt, runners::AsyncRunner};
-        use testcontainers_modules::localstack::LocalStack;
+        use testcontainers::core::{IntoContainerPort, WaitFor};
+        use testcontainers::{ContainerAsync, GenericImage, runners::AsyncRunner};
         use unleash_edge_types::errors::EdgeError;
         use unleash_edge_types::tokens::EdgeToken;
         use unleash_types::client_features::ClientFeature;
         use unleash_types::client_features::ClientFeatures;
 
-        async fn setup_s3_persister() -> (ContainerAsync<LocalStack>, S3Persister) {
-            let localstack = LocalStack::default()
-                .with_env_var("SERVICES", "s3")
+        async fn setup_s3_persister() -> (ContainerAsync<GenericImage>, S3Persister) {
+            let floci = GenericImage::new("floci/floci", "2.6.0")
+                .with_wait_for(WaitFor::message_on_stdout("started in"))
+                .with_exposed_port(4566.tcp())
                 .start()
                 .await
-                .expect("Failed to start localstack");
+                .expect("Failed to start floci");
 
             let bucket_name = "test-bucket";
-            let local_stack_ip = localstack.get_host().await.expect("Could not get host");
-            let local_stack_port = localstack
-                .get_host_port_ipv4(4566)
+            let local_stack_ip = floci.get_host().await.expect("Failed to get host of floci");
+            let local_stack_port = floci
+                .get_host_port_ipv4(4566.tcp())
                 .await
-                .expect("Could not get port");
+                .expect("Failed to get port of floci");
 
             let config = s3::config::Config::builder()
                 .region(Region::new("us-east-1"))
@@ -270,11 +271,7 @@ mod tests {
                 .await
                 .expect("Failed to setup S3 bucket pre test run");
 
-            //hopefully we don't care, this should just work with localstack
-            (
-                localstack,
-                S3Persister::new_with_config(bucket_name, config),
-            )
+            (floci, S3Persister::new_with_config(bucket_name, config))
         }
 
         #[tokio::test]
