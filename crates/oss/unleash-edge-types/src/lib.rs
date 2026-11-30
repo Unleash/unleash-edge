@@ -192,6 +192,11 @@ pub struct ValidateTokensRequest {
     pub tokens: Vec<String>,
 }
 
+/// Upper bound on how many tokens a single `/edge/validate` request may contain.
+/// The endpoint is unauthenticated, so the server rejects larger batches, and
+/// the client splits its own requests to stay within it.
+pub const MAX_TOKENS_PER_VALIDATE: usize = 1000;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientIp {
     pub ip: IpAddr,

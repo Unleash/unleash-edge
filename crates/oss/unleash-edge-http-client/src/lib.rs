@@ -30,7 +30,7 @@ use unleash_edge_types::tokens::EdgeToken;
 use unleash_edge_types::urls::UnleashUrls;
 use unleash_edge_types::{
     ClientFeaturesDeltaResponse, ClientFeaturesRequest, ClientFeaturesResponse, EdgeResult,
-    EdgeTokens, TokenValidationStatus, ValidateTokensRequest, build,
+    EdgeTokens, MAX_TOKENS_PER_VALIDATE, TokenValidationStatus, ValidateTokensRequest, build,
 };
 use unleash_types::client_features::{ClientFeatures, ClientFeaturesDelta};
 use unleash_types::client_metrics::ClientApplication;
@@ -748,8 +748,26 @@ impl UnleashClient {
         r
     }
 
+    /// Validates tokens upstream, splitting the request into batches of at most
+    /// [`MAX_TOKENS_PER_VALIDATE`] tokens, the most an upstream Edge accepts in one request.
     #[instrument(skip(self, request))]
     pub async fn validate_tokens(
+        &self,
+        request: ValidateTokensRequest,
+    ) -> EdgeResult<Vec<EdgeToken>> {
+        let mut validated = Vec::with_capacity(request.tokens.len());
+        for batch in request.tokens.chunks(MAX_TOKENS_PER_VALIDATE) {
+            validated.extend(
+                self.validate_token_batch(ValidateTokensRequest {
+                    tokens: batch.to_vec(),
+                })
+                .await?,
+            );
+        }
+        Ok(validated)
+    }
+
+    async fn validate_token_batch(
         &self,
         request: ValidateTokensRequest,
     ) -> EdgeResult<Vec<EdgeToken>> {

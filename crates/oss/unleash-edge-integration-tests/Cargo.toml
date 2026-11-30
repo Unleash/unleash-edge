@@ -45,6 +45,8 @@ unleash-yggdrasil = { workspace = true }
 axum-test = { workspace = true }
 pretty_assertions = { workspace = true }
 test-case = { workspace = true }
+tempfile = "3.23.0"
 tracing-test = { workspace = true }
 unleash-edge = { workspace = true }
 unleash-edge-cli = { workspace = true }
+unleash-edge-persistence = { workspace = true }

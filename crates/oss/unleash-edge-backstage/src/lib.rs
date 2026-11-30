@@ -166,14 +166,12 @@ fn get_token_info(app_state: TokenCheckState) -> TokenInfo {
         .map(|t| anonymize_token(&t))
         .collect();
     let invalid_token_count = (*app_state.token_validator)
-        .clone()
-        .unwrap()
-        .token_cache
-        .iter()
-        .filter(|t| {
-            t.status == TokenValidationStatus::Invalid || t.status == TokenValidationStatus::Unknown
+        .as_ref()
+        .map(|validator| {
+            let counts = validator.token_status_counts();
+            counts.invalid + counts.unknown
         })
-        .count();
+        .unwrap_or_default();
     TokenInfo {
         token_refreshes: refreshes,
         token_validation_status,

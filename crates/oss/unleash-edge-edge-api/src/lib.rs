@@ -6,6 +6,8 @@ use axum::{Json, Router};
 use tracing::instrument;
 use unleash_edge_appstate::AppState;
 use unleash_edge_auth::token_validator::TokenValidator;
+pub use unleash_edge_types::MAX_TOKENS_PER_VALIDATE;
+use unleash_edge_types::errors::EdgeError;
 use unleash_edge_types::tokens::{EdgeToken, TokenStrings, ValidatedTokens};
 use unleash_edge_types::{EdgeJsonResult, TokenCache, TokenValidationStatus};
 
@@ -28,7 +30,8 @@ impl FromRef<AppState> for EdgeApiState {
     post,
     path = "/edge/validate",
     responses(
-        (status = 200, description = "Return valid tokens from list of tokens passed in to validate", body = ValidatedTokens)
+        (status = 200, description = "Return valid tokens from list of tokens passed in to validate", body = ValidatedTokens),
+        (status = 400, description = "Too many tokens in a single request")
     ),
     request_body = TokenStrings
 )]
@@ -37,6 +40,12 @@ async fn validate(
     app_state: State<EdgeApiState>,
     tokens: Json<TokenStrings>,
 ) -> EdgeJsonResult<ValidatedTokens> {
+    if tokens.tokens.len() > MAX_TOKENS_PER_VALIDATE {
+        return Err(EdgeError::TooManyTokens {
+            max: MAX_TOKENS_PER_VALIDATE,
+            received: tokens.tokens.len(),
+        });
+    }
     match *app_state.token_validator {
         Some(ref validator) => {
             let known_tokens = validator.register_tokens(tokens.tokens.clone()).await?;

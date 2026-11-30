@@ -67,6 +67,7 @@ ipnet = { version = "2.12.0" }
 itertools = { version = "0.15.0" }
 json-structural-diff = { version = "0.2.0" }
 lazy_static = { version = "1.5.0" }
+lru = { version = "0.18.5", default-features = false }
 launchdarkly-sdk-transport = { version = "0.1.3", features = [
     "hyper-rustls-native-roots",
 ] }
