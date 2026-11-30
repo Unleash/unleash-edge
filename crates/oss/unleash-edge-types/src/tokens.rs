@@ -379,23 +379,34 @@ mod tests {
     #[test]
     fn anonymize_token_strips_legacy_token_secret() {
         let token = crate::EdgeToken {
-            token: "my_project.eu:dev_env.abcdefghijklmnopqrstuvwxyz123456".to_string(),
-            ..Default::default()
-        };
-        let anonymized = anonymize_token(&token);
-        assert_eq!(anonymized.token, "my_project.eu:dev_env.abcdef****123456");
-    }
-
-    #[test]
-    fn anonymize_token_strips_new_token_secret() {
-        let token = crate::EdgeToken {
-            token: "my_project.eu:dev_env.v2_abcdefghijklmnopqrst_Q_abcdefghijklmnopqrstuvwxyz_0123456789ABCDEF".to_string(),
+            token: "*:development.abcdefghijklmnopqrstuvwxyz123456".to_string(),
             ..Default::default()
         };
         let anonymized = anonymize_token(&token);
         assert_eq!(
             anonymized.token,
-            "my_project.eu:dev_env.v2_abcdefghijklmnopqrst_Q"
+            "*:development.abcdef****123456".to_string()
+        );
+    }
+
+    #[test]
+    fn anonymize_token_strips_new_token_secret() {
+        let token = crate::EdgeToken {
+            token: "*:development.v2_selector_abcdefghijklm_abcdefghijklmnopqrstuvwxyz123456_ABCDEFGHIJ".to_string(),
+            ..Default::default()
+        };
+        let anonymized = anonymize_token(&token);
+        assert_eq!(anonymized.token, "*:development.v2_selector_abcdefghijklm");
+    }
+
+    #[test]
+    fn anonymize_token_handles_dots_and_underscores_in_legacy_scope() {
+        let token = EdgeToken::no_project_or_environment(
+            "my_project.eu:dev_env.abcdefghijklmnopqrstuvwxyz123456",
+        );
+        assert_eq!(
+            anonymize_token(&token).token,
+            "my_project.eu:dev_env.abcdef****123456"
         );
     }
 
@@ -407,7 +418,7 @@ mod tests {
             "*:development.short",
             "*:development.123456789012",
             "*:development.秘密秘密秘密秘密",
-            "*:development.v2_selector_malformedsecret",
+            "*:development.v2_selector_abcdefghijklmnopqrstuvwxyz123456",
         ] {
             let token = EdgeToken::no_project_or_environment(token);
             assert_eq!(anonymize_token(&token).token, "[redacted]");
