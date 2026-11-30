@@ -61,7 +61,7 @@ use unleash_edge_types::metrics::MetricsCache;
 use unleash_edge_types::metrics::instance_data::{EdgeInstanceData, Hosting};
 use unleash_edge_types::tokens::{EdgeToken, cache_key};
 use unleash_edge_types::{
-    BackgroundTask, EdgeResult, EngineCache, RefreshState, TokenCache, TokenType,
+    BackgroundTask, EdgeResult, EngineCache, RefreshState, TokenCache, TokenLimits, TokenType,
     TokenValidationStatus,
 };
 use unleash_types::client_metrics::ConnectVia;
@@ -227,6 +227,7 @@ pub struct EdgeBuilderArgs {
     tx: Option<UnboundedSender<String>>,
     pretrusted_tokens: Option<Vec<(String, EdgeToken)>>,
     features_refresh_interval: Duration,
+    token_limits: TokenLimits,
 }
 
 pub async fn build_edge(
@@ -244,6 +245,7 @@ pub async fn build_edge(
         tx,
         pretrusted_tokens,
         features_refresh_interval,
+        token_limits,
     }: EdgeBuilderArgs,
 ) -> EdgeResult<EdgeInfo> {
     let (token_cache, feature_cache, delta_cache, engine_cache) = build_caches();
@@ -277,7 +279,8 @@ pub async fn build_edge(
         token_cache.clone(),
         persistence.clone(),
         tx,
-    );
+    )
+    .with_limits(token_limits);
 
     let feature_config =
         FeatureRefreshConfig::new(features_refresh_interval, client_meta_information.clone());
@@ -456,6 +459,7 @@ pub struct EdgeStateArgs {
     pub features_refresh_interval: Duration,
     pub metrics_interval_seconds: i64,
     pub token_revalidation_interval_seconds: u64,
+    pub token_limits: TokenLimits,
     pub prometheus_remote_write_url: Option<String>,
     pub prometheus_push_interval: u64,
     pub prometheus_headers: HeaderMap,
@@ -560,6 +564,7 @@ pub async fn build_edge_state(
         tx: deferred_validation_tx,
         pretrusted_tokens: args.pretrusted_tokens,
         features_refresh_interval: args.features_refresh_interval,
+        token_limits: args.token_limits,
     })
     .await?;
 
@@ -1304,6 +1309,7 @@ mod tests {
                 tx: None,
                 pretrusted_tokens: None,
                 features_refresh_interval: Duration::seconds(30),
+                token_limits: Default::default(),
             })
             .await
             .unwrap();
@@ -1387,6 +1393,7 @@ mod enterprise_tests {
             metrics_interval_seconds: 0,
             features_refresh_interval_seconds: 30,
             token_revalidation_interval_seconds: 30,
+            token_limits: Default::default(),
             tokens: vec![
                 EdgeToken::from_str(
                     "default:development.f1339a9b0e67fd8dafe0a19a85809fb88262b2e74c213087c6b3b3a9",
@@ -1449,6 +1456,7 @@ mod enterprise_tests {
             features_refresh_interval: Duration::seconds(
                 edge_args.features_refresh_interval_seconds as i64,
             ),
+            token_limits: edge_args.token_limits.into(),
         })
         .await
         .unwrap();

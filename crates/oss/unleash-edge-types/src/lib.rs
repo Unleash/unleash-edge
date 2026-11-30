@@ -192,10 +192,35 @@ pub struct ValidateTokensRequest {
     pub tokens: Vec<String>,
 }
 
-/// Upper bound on how many tokens a single `/edge/validate` request may contain.
-/// The endpoint is unauthenticated, so the server rejects larger batches, and
-/// the client splits its own requests to stay within it.
-pub const MAX_TOKENS_PER_VALIDATE: usize = 1000;
+/// Default for the longest token string Edge will consider validating.
+///
+/// Real tokens stay well below this: the secret part (a random hash, or
+/// `v2_<selector>_<hash>`) is under 100 characters, and the project and
+/// environment prefix together is under 150, so 512 leaves ample headroom.
+pub const DEFAULT_MAX_TOKEN_LENGTH: usize = 512;
+
+/// Default upper bound on how many tokens a single `/edge/validate` request may
+/// contain. The client also splits its own requests into batches of this size,
+/// since that is what an upstream Edge accepts unless configured otherwise.
+pub const DEFAULT_MAX_TOKENS_PER_VALIDATE: usize = 100;
+
+/// Limits applied to token input from unauthenticated clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenLimits {
+    /// Tokens longer than this are dropped before being sent upstream or cached.
+    pub max_token_length: usize,
+    /// `/edge/validate` rejects requests with more tokens than this.
+    pub max_tokens_per_validate: usize,
+}
+
+impl Default for TokenLimits {
+    fn default() -> Self {
+        TokenLimits {
+            max_token_length: DEFAULT_MAX_TOKEN_LENGTH,
+            max_tokens_per_validate: DEFAULT_MAX_TOKENS_PER_VALIDATE,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientIp {

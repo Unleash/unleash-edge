@@ -29,8 +29,9 @@ use unleash_edge_types::metrics::instance_data::EdgeInstanceData;
 use unleash_edge_types::tokens::EdgeToken;
 use unleash_edge_types::urls::UnleashUrls;
 use unleash_edge_types::{
-    ClientFeaturesDeltaResponse, ClientFeaturesRequest, ClientFeaturesResponse, EdgeResult,
-    EdgeTokens, MAX_TOKENS_PER_VALIDATE, TokenValidationStatus, ValidateTokensRequest, build,
+    ClientFeaturesDeltaResponse, ClientFeaturesRequest, ClientFeaturesResponse,
+    DEFAULT_MAX_TOKENS_PER_VALIDATE, EdgeResult, EdgeTokens, TokenValidationStatus,
+    ValidateTokensRequest, build,
 };
 use unleash_types::client_features::{ClientFeatures, ClientFeaturesDelta};
 use unleash_types::client_metrics::ClientApplication;
@@ -749,14 +750,16 @@ impl UnleashClient {
     }
 
     /// Validates tokens upstream, splitting the request into batches of at most
-    /// [`MAX_TOKENS_PER_VALIDATE`] tokens, the most an upstream Edge accepts in one request.
+    /// [`DEFAULT_MAX_TOKENS_PER_VALIDATE`] tokens. The upstream's own limit is not
+    /// known here, so this uses the default, which an upstream Edge accepts unless
+    /// its operator has lowered it.
     #[instrument(skip(self, request))]
     pub async fn validate_tokens(
         &self,
         request: ValidateTokensRequest,
     ) -> EdgeResult<Vec<EdgeToken>> {
         let mut validated = Vec::with_capacity(request.tokens.len());
-        for batch in request.tokens.chunks(MAX_TOKENS_PER_VALIDATE) {
+        for batch in request.tokens.chunks(DEFAULT_MAX_TOKENS_PER_VALIDATE) {
             validated.extend(
                 self.validate_token_batch(ValidateTokensRequest {
                     tokens: batch.to_vec(),

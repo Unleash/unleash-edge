@@ -6,10 +6,11 @@ use axum::{Json, Router};
 use tracing::instrument;
 use unleash_edge_appstate::AppState;
 use unleash_edge_auth::token_validator::TokenValidator;
-pub use unleash_edge_types::MAX_TOKENS_PER_VALIDATE;
 use unleash_edge_types::errors::EdgeError;
 use unleash_edge_types::tokens::{EdgeToken, TokenStrings, ValidatedTokens};
-use unleash_edge_types::{EdgeJsonResult, TokenCache, TokenValidationStatus};
+use unleash_edge_types::{
+    DEFAULT_MAX_TOKENS_PER_VALIDATE, EdgeJsonResult, TokenCache, TokenValidationStatus,
+};
 
 #[derive(Clone)]
 pub struct EdgeApiState {
@@ -40,9 +41,18 @@ async fn validate(
     app_state: State<EdgeApiState>,
     tokens: Json<TokenStrings>,
 ) -> EdgeJsonResult<ValidatedTokens> {
-    if tokens.tokens.len() > MAX_TOKENS_PER_VALIDATE {
+    // Without a validator (offline mode) tokens are only looked up in the local
+    // cache, so the default limit applies.
+    let max = app_state
+        .token_validator
+        .as_ref()
+        .as_ref()
+        .map_or(DEFAULT_MAX_TOKENS_PER_VALIDATE, |v| {
+            v.limits.max_tokens_per_validate
+        });
+    if tokens.tokens.len() > max {
         return Err(EdgeError::TooManyTokens {
-            max: MAX_TOKENS_PER_VALIDATE,
+            max,
             received: tokens.tokens.len(),
         });
     }

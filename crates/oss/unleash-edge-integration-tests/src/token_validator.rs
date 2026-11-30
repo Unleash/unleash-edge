@@ -14,15 +14,18 @@ mod tests {
     use ulid::Ulid;
     use unleash_edge_auth::invalid_token_cache::InvalidTokenCache;
     use unleash_edge_auth::token_validator::TokenStatusCounts;
-    use unleash_edge_auth::token_validator::{MAX_TOKEN_LENGTH, TokenValidator};
-    use unleash_edge_edge_api::{EdgeApiState, MAX_TOKENS_PER_VALIDATE, edge_api_router_for};
+    use unleash_edge_auth::token_validator::TokenValidator;
+    use unleash_edge_edge_api::{EdgeApiState, edge_api_router_for};
     use unleash_edge_http_client::{
         ClientMetaInformation, HttpClientArgs, UnleashClient, new_reqwest_client,
     };
     use unleash_edge_persistence::EdgePersistence;
     use unleash_edge_persistence::file::FilePersister;
     use unleash_edge_types::tokens::EdgeToken;
-    use unleash_edge_types::{TokenCache, TokenType, TokenValidationStatus, ValidateTokensRequest};
+    use unleash_edge_types::{
+        DEFAULT_MAX_TOKEN_LENGTH, DEFAULT_MAX_TOKENS_PER_VALIDATE, TokenCache, TokenLimits,
+        TokenType, TokenValidationStatus, ValidateTokensRequest,
+    };
 
     #[derive(Clone, Debug, Serialize, Deserialize)]
     pub struct EdgeTokens {
@@ -133,12 +136,20 @@ mod tests {
     async fn validation_server_with_valid_tokens(
         token_cache: Arc<DashMap<String, EdgeToken>>,
     ) -> TestServer {
+        validation_server_with_limits(token_cache, TokenLimits::default()).await
+    }
+
+    async fn validation_server_with_limits(
+        token_cache: Arc<DashMap<String, EdgeToken>>,
+        limits: TokenLimits,
+    ) -> TestServer {
         let token_validator = TokenValidator {
             token_cache: token_cache.clone(),
             persistence: None,
             unleash_client: build_unleash_client(Url::parse("http://localhost:4242").unwrap()),
             deferred_validation_tx: None,
             invalid_tokens: Default::default(),
+            limits,
         };
         let test_state = TestState {
             token_cache,
@@ -162,6 +173,7 @@ mod tests {
             persistence: None,
             deferred_validation_tx: None,
             invalid_tokens: Default::default(),
+            limits: Default::default(),
         };
 
         let tokens_to_validate = vec![
@@ -201,6 +213,7 @@ mod tests {
             persistence: None,
             deferred_validation_tx: None,
             invalid_tokens: Default::default(),
+            limits: Default::default(),
         };
         let invalid_tokens = vec!["jamesbond".into(), "invalidtoken".into()];
         let validated_tokens = validation_holder
@@ -247,6 +260,7 @@ mod tests {
             persistence: None,
             deferred_validation_tx: None,
             invalid_tokens: Default::default(),
+            limits: Default::default(),
         };
         let _ = validation_holder.revalidate_known_tokens().await;
         assert!(
@@ -294,6 +308,7 @@ mod tests {
             persistence: None,
             deferred_validation_tx: None,
             invalid_tokens: Default::default(),
+            limits: Default::default(),
         };
         let _ = validator.revalidate_known_tokens().await;
         assert_eq!(validator.token_cache.len(), 2);
@@ -334,6 +349,7 @@ mod tests {
             persistence: None,
             deferred_validation_tx: Some(deferred_validation_tx),
             invalid_tokens: Default::default(),
+            limits: Default::default(),
         };
         let token = EdgeToken {
             token: "*:development.token".into(),
@@ -419,6 +435,7 @@ mod tests {
                 100,
                 std::time::Duration::from_secs(3600),
             )),
+            limits: Default::default(),
         };
         let junk: Vec<String> = (0..5_000).map(|i| format!("a:b.junk{i}")).collect();
         for chunk in junk.chunks(500) {
@@ -437,7 +454,7 @@ mod tests {
         let unleash_client =
             build_unleash_client(srv.server_url("/").expect("Couldn't build client"));
         let validator = TokenValidator::new(unleash_client, Arc::new(DashMap::default()), None);
-        let long_token = format!("a:b.{}", "x".repeat(MAX_TOKEN_LENGTH));
+        let long_token = format!("a:b.{}", "x".repeat(DEFAULT_MAX_TOKEN_LENGTH));
         let result = validator
             .register_tokens(vec![long_token])
             .await
@@ -524,7 +541,7 @@ mod tests {
     #[tokio::test]
     pub async fn large_validation_requests_are_split_into_batches_an_upstream_edge_accepts() {
         let upstream_tokens: Arc<DashMap<String, EdgeToken>> = Arc::new(DashMap::default());
-        let tokens: Vec<String> = (0..2 * MAX_TOKENS_PER_VALIDATE + 500)
+        let tokens: Vec<String> = (0..2 * DEFAULT_MAX_TOKENS_PER_VALIDATE + 50)
             .map(|i| format!("*:development.token{i}"))
             .collect();
         for token in &tokens {
@@ -546,7 +563,7 @@ mod tests {
     #[tokio::test]
     pub async fn edge_validate_rejects_too_many_tokens() {
         let server = validation_server_with_valid_tokens(Arc::new(DashMap::default())).await;
-        let tokens: Vec<String> = (0..=MAX_TOKENS_PER_VALIDATE)
+        let tokens: Vec<String> = (0..=DEFAULT_MAX_TOKENS_PER_VALIDATE)
             .map(|i| format!("a:b.{i}"))
             .collect();
         let response = server
@@ -556,7 +573,84 @@ mod tests {
 
         response.assert_status_bad_request();
         let body: serde_json::Value = response.json();
-        assert_eq!(body["max"], MAX_TOKENS_PER_VALIDATE);
-        assert_eq!(body["received"], MAX_TOKENS_PER_VALIDATE + 1);
+        assert_eq!(body["max"], DEFAULT_MAX_TOKENS_PER_VALIDATE);
+        assert_eq!(body["received"], DEFAULT_MAX_TOKENS_PER_VALIDATE + 1);
+    }
+
+    #[tokio::test]
+    pub async fn edge_validate_uses_the_configured_max_tokens_per_validate() {
+        let limits = TokenLimits {
+            max_tokens_per_validate: 5,
+            ..TokenLimits::default()
+        };
+        // Already-validated tokens, so the request under the limit is answered
+        // from the cache without contacting upstream.
+        let tokens: Vec<String> = (0..6).map(|i| format!("*:development.token{i}")).collect();
+        let token_cache: Arc<DashMap<String, EdgeToken>> = Arc::new(DashMap::default());
+        for token in &tokens {
+            token_cache.insert(token.clone(), validated_token(token));
+        }
+        let server = validation_server_with_limits(token_cache, limits).await;
+
+        let response = server
+            .post("/edge/validate")
+            .json(&serde_json::json!({ "tokens": tokens[..5] }))
+            .await;
+        response.assert_status_ok();
+        let body: serde_json::Value = response.json();
+        assert_eq!(body["tokens"].as_array().unwrap().len(), 5);
+
+        let response = server
+            .post("/edge/validate")
+            .json(&serde_json::json!({ "tokens": tokens }))
+            .await;
+        response.assert_status_bad_request();
+        let body: serde_json::Value = response.json();
+        assert_eq!(body["max"], 5);
+        assert_eq!(body["received"], 6);
+    }
+
+    #[tokio::test]
+    pub async fn tokens_longer_than_the_configured_max_token_length_are_never_sent_upstream() {
+        let (srv, upstream_calls) = counting_validation_server();
+        let unleash_client =
+            build_unleash_client(srv.server_url("/").expect("Couldn't build client"));
+        let validator = TokenValidator::new(unleash_client, Arc::new(DashMap::default()), None)
+            .with_limits(TokenLimits {
+                max_token_length: 20,
+                ..TokenLimits::default()
+            });
+        let token = format!("a:b.{}", "x".repeat(20));
+        assert!(token.len() < DEFAULT_MAX_TOKEN_LENGTH);
+
+        let result = validator
+            .register_tokens(vec![token])
+            .await
+            .expect("Couldn't register tokens");
+
+        assert!(result.is_empty());
+        assert_eq!(upstream_calls.load(Ordering::SeqCst), 0);
+        assert!(validator.invalid_tokens.is_empty());
+    }
+
+    #[tokio::test]
+    pub async fn tokens_within_the_configured_max_token_length_are_sent_upstream() {
+        let (srv, upstream_calls) = counting_validation_server();
+        let unleash_client =
+            build_unleash_client(srv.server_url("/").expect("Couldn't build client"));
+        let validator = TokenValidator::new(unleash_client, Arc::new(DashMap::default()), None)
+            .with_limits(TokenLimits {
+                max_token_length: 20,
+                ..TokenLimits::default()
+            });
+        let token = format!("a:b.{}", "x".repeat(16));
+        assert_eq!(token.len(), 20);
+
+        validator
+            .register_tokens(vec![token])
+            .await
+            .expect("Couldn't register tokens");
+
+        assert_eq!(upstream_calls.load(Ordering::SeqCst), 1);
     }
 }

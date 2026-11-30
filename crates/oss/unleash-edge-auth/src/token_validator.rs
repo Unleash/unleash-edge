@@ -13,19 +13,11 @@ use unleash_edge_persistence::{EdgePersistence, save_known_tokens};
 use unleash_edge_types::errors::EdgeError::Forbidden;
 use unleash_edge_types::tokens::EdgeToken;
 use unleash_edge_types::{
-    EdgeResult, TokenCache, TokenType, TokenValidationStatus, ValidateTokensRequest,
+    EdgeResult, TokenCache, TokenLimits, TokenType, TokenValidationStatus, ValidateTokensRequest,
 };
 use unleash_types::Upsert;
 
 use crate::invalid_token_cache::InvalidTokenCache;
-
-/// Longest token string we will consider validating. Anything longer is
-/// dropped before being sent upstream or cached.
-///
-/// Real tokens stay well below this: the secret part (a random hash, or
-/// `v2_<selector>_<hash>`) is under 100 characters, and the project and
-/// environment prefix together is under 150, so 512 leaves ample headroom.
-pub const MAX_TOKEN_LENGTH: usize = 512;
 
 lazy_static! {
     pub static ref SHOULD_DEFER_VALIDATION: bool = {
@@ -50,6 +42,7 @@ pub struct TokenValidator {
     pub persistence: Option<Arc<dyn EdgePersistence>>,
     pub deferred_validation_tx: Option<UnboundedSender<String>>,
     pub invalid_tokens: Arc<InvalidTokenCache>,
+    pub limits: TokenLimits,
 }
 
 pub trait TokenRegister {
@@ -143,6 +136,7 @@ impl TokenValidator {
             persistence,
             deferred_validation_tx: None,
             invalid_tokens: Arc::new(InvalidTokenCache::default()),
+            limits: TokenLimits::default(),
         }
     }
 
@@ -158,7 +152,12 @@ impl TokenValidator {
             persistence,
             deferred_validation_tx,
             invalid_tokens: Arc::new(InvalidTokenCache::default()),
+            limits: TokenLimits::default(),
         }
+    }
+
+    pub fn with_limits(self, limits: TokenLimits) -> Self {
+        TokenValidator { limits, ..self }
     }
 
     /// Counts known tokens by validation status. Rejected tokens held in the
@@ -199,7 +198,7 @@ impl TokenValidator {
     ) -> (Vec<EdgeToken>, Vec<EdgeToken>) {
         let tokens_with_valid_format: Vec<EdgeToken> = tokens
             .into_iter()
-            .filter(|t| t.len() <= MAX_TOKEN_LENGTH)
+            .filter(|t| t.len() <= self.limits.max_token_length)
             .filter_map(|t| EdgeToken::try_from(t).ok())
             .collect();
 

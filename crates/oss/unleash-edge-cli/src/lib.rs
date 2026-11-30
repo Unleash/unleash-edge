@@ -17,7 +17,10 @@ use tower_http::cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer, Expos
 use unleash_edge_types::errors::{EdgeError, TRUST_PROXY_PARSE_ERROR};
 use unleash_edge_types::metrics::instance_data::Hosting;
 use unleash_edge_types::tokens::RequestTokensArg;
-use unleash_edge_types::{tokens::EdgeToken, tokens::parse_trusted_token_pair};
+use unleash_edge_types::{
+    DEFAULT_MAX_TOKEN_LENGTH, DEFAULT_MAX_TOKENS_PER_VALIDATE, TokenLimits, tokens::EdgeToken,
+    tokens::parse_trusted_token_pair,
+};
 use url::Url;
 
 #[derive(Subcommand, Debug, Clone)]
@@ -163,6 +166,50 @@ pub enum PromAuth {
     Basic(String, String),
 }
 
+/// Limits on token input from unauthenticated clients.
+#[derive(Args, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenLimitArgs {
+    /// Tokens longer than this many characters are dropped without being validated upstream or cached
+    #[clap(long, env, default_value_t = DEFAULT_MAX_TOKEN_LENGTH, value_parser = positive_usize)]
+    pub max_token_length: usize,
+
+    /// The most tokens a single request to /edge/validate may contain. Larger requests are rejected with 400 Bad Request
+    #[clap(long, env, default_value_t = DEFAULT_MAX_TOKENS_PER_VALIDATE, value_parser = positive_usize)]
+    pub max_tokens_per_validate: usize,
+}
+
+impl Default for TokenLimitArgs {
+    fn default() -> Self {
+        TokenLimits::default().into()
+    }
+}
+
+impl From<TokenLimits> for TokenLimitArgs {
+    fn from(limits: TokenLimits) -> Self {
+        TokenLimitArgs {
+            max_token_length: limits.max_token_length,
+            max_tokens_per_validate: limits.max_tokens_per_validate,
+        }
+    }
+}
+
+impl From<TokenLimitArgs> for TokenLimits {
+    fn from(args: TokenLimitArgs) -> Self {
+        TokenLimits {
+            max_token_length: args.max_token_length,
+            max_tokens_per_validate: args.max_tokens_per_validate,
+        }
+    }
+}
+
+fn positive_usize(value: &str) -> Result<usize, String> {
+    match value.parse::<usize>() {
+        Ok(0) => Err("must be greater than 0".into()),
+        Ok(n) => Ok(n),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 #[derive(Args, Debug, Clone, Default)]
 #[command(group(
     ArgGroup::new("data-provider")
@@ -186,6 +233,9 @@ pub struct EdgeArgs {
     /// How long between each revalidation of a token
     #[clap(long, env, default_value_t = 3600)]
     pub token_revalidation_interval_seconds: u64,
+
+    #[clap(flatten)]
+    pub token_limits: TokenLimitArgs,
 
     /// Get data for these client tokens at startup. Accepts comma-separated list of tokens. Hot starts your feature cache
     #[clap(short, long, env, value_delimiter = ',', value_parser = EdgeToken::from_str)]
@@ -828,7 +878,9 @@ impl HttpServerArgs {
 
 #[cfg(test)]
 mod tests {
-    use super::{CliArgs, EdgeArgs, EdgeMode, NetworkAddr, string_to_header};
+    use super::{
+        CliArgs, EdgeArgs, EdgeMode, NetworkAddr, TokenLimitArgs, TokenLimits, string_to_header,
+    };
     use axum::http;
     use axum::http::header::AUTHORIZATION;
     use clap::{CommandFactory, Parser};
@@ -907,6 +959,75 @@ mod tests {
             }
             _ => unreachable!(),
         }
+    }
+
+    fn parse_token_limits(extra_args: &[&str]) -> Result<TokenLimitArgs, clap::Error> {
+        let mut args = vec!["unleash-edge", "edge", "-u", "http://localhost:4242"];
+        args.extend_from_slice(extra_args);
+        let args = CliArgs::try_parse_from(args)?;
+        let EdgeMode::Edge(args) = args.mode else {
+            unreachable!();
+        };
+        Ok(args.token_limits)
+    }
+
+    #[test]
+    fn token_limits_default_to_512_characters_and_100_tokens_per_validate() {
+        let limits = parse_token_limits(&[]).unwrap();
+        assert_eq!(limits.max_token_length, 512);
+        assert_eq!(limits.max_tokens_per_validate, 100);
+        assert_eq!(limits, TokenLimitArgs::default());
+    }
+
+    #[test]
+    fn token_limits_can_be_set_via_cli() {
+        let limits = parse_token_limits(&[
+            "--max-token-length",
+            "256",
+            "--max-tokens-per-validate",
+            "50",
+        ])
+        .unwrap();
+        assert_eq!(
+            TokenLimits::from(limits),
+            TokenLimits {
+                max_token_length: 256,
+                max_tokens_per_validate: 50,
+            }
+        );
+    }
+
+    #[test]
+    fn token_limits_must_be_positive_numbers() {
+        for args in [
+            ["--max-token-length", "0"],
+            ["--max-tokens-per-validate", "0"],
+            ["--max-token-length", "-1"],
+            ["--max-tokens-per-validate", "lots"],
+        ] {
+            assert!(parse_token_limits(&args).is_err(), "{args:?} was accepted");
+        }
+    }
+
+    #[test]
+    fn token_limits_can_be_set_via_environment() {
+        const CHILD_MARKER: &str = "EDGE_TEST_TOKEN_LIMITS_ENV";
+        if std::env::var_os(CHILD_MARKER).is_none() {
+            // Use a child process to avoid changing the environment of parallel tests.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::token_limits_can_be_set_via_environment"])
+                .env(CHILD_MARKER, "1")
+                .env("MAX_TOKEN_LENGTH", "1024")
+                .env("MAX_TOKENS_PER_VALIDATE", "250")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            return;
+        }
+
+        let limits = parse_token_limits(&[]).unwrap();
+        assert_eq!(limits.max_token_length, 1024);
+        assert_eq!(limits.max_tokens_per_validate, 250);
     }
 
     #[test]
