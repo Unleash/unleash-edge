@@ -147,7 +147,8 @@ where
             .extensions()
             .get::<MatchedPath>()
             .map(|p| p.as_str().to_owned())
-            .unwrap_or_else(|| req.uri().path().to_owned());
+            // Never use the raw request path as a label value: it is client controlled.
+            .unwrap_or_else(|| "/{unknown}".to_owned());
 
         let skip = excluded_path(&path);
         let app_name = self.connect_via.app_name.clone();
@@ -333,5 +334,52 @@ mod tests {
         assert!(body_str.contains(&format!("{}_bucket", HTTP_RESPONSE_SIZE)));
         assert!(body_str.contains("endpoint=\"/test_new\""));
         assert!(body_str.contains("# TYPE "));
+    }
+
+    #[tokio::test]
+    async fn requests_without_a_matched_route_share_one_path_label() {
+        use prometheus::core::Collector;
+        let app_name = "unmatched_route_test";
+        let app = Router::new()
+            .fallback(async || "served by fallback")
+            .layer(PrometheusAxumLayer::new(app_name, INSTANCE_ID));
+
+        for i in 0..100 {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/attacker/{i}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+        }
+
+        let endpoints: std::collections::HashSet<String> = HTTP_REQUESTS_TOTAL_METRIC
+            .collect()
+            .iter()
+            .flat_map(|family| family.get_metric().to_vec())
+            .filter(|metric| {
+                metric
+                    .get_label()
+                    .iter()
+                    .any(|l| l.name() == "app_name" && l.value() == app_name)
+            })
+            .flat_map(|metric| {
+                metric
+                    .get_label()
+                    .iter()
+                    .filter(|l| l.name() == "endpoint")
+                    .map(|l| l.value().to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(
+            endpoints,
+            std::collections::HashSet::from(["/{unknown}".to_string()])
+        );
     }
 }
