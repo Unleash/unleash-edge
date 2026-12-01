@@ -16,6 +16,8 @@ use unleash_types::client_metrics::{ClientMetrics, ConnectVia};
     post,
     path = "/metrics",
     context_path = "/api/client",
+    summary = "Register client usage metrics",
+    description = "Accepts usage metrics from a server-side SDK: how many times each flag was evaluated to enabled and disabled in a time window, and how many times each variant was returned. Edge collects these metrics and forwards them to the upstream Unleash instance.",
     responses(
         (status = 202, description = "Accepted client metrics"),
         (status = 403, description = "Was not allowed to post metrics"),
@@ -39,6 +41,8 @@ pub async fn post_metrics(
 post,
 path = "/bulk",
 context_path = "/api/client/metrics",
+summary = "Send metrics in bulk",
+description = "Accepts batched client applications and metrics from multiple clients in a single request. Edge collects these metrics and forwards them to the upstream Unleash instance.",
 responses(
 (status = 202, description = "Accepted bulk metrics"),
 (status = 403, description = "Was not allowed to post bulk metrics")

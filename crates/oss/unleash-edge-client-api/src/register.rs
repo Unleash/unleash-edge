@@ -17,6 +17,8 @@ use unleash_types::client_metrics::{ClientApplication, ConnectVia};
     path = "/register",
     post,
     context_path = "/api/client",
+    summary = "Register a client SDK",
+    description = "Registers a server-side SDK instance (application name, instance ID, SDK version, and so on) so it appears in the upstream Unleash instance's application overview. Edge collects the registration and forwards it upstream.",
     responses(
         (status = 202, description = "Accepted client application registration"),
         (status = 403, description = "Was not allowed to register client application"),

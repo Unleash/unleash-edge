@@ -33,6 +33,8 @@ where
     path = "/heartbeat",
     post,
     context_path = "/api/client/edge-licensing",
+    summary = "Edge instance heartbeat",
+    description = "Lets a downstream Edge instance report that it is connected, so the upstream Edge forwards the connection to the Unleash server for licensing. Returns a 503 if the upstream Edge instance has not been able to license itself.",
     responses(
         (status = 202, description = "Connection id was accepted and will be forwarded to Unleash Server soon", body = HeartbeatResponse),
         (status = 503, description = "Upstream Edge instance was unable to license itself and so cannot license downstream instances"),
