@@ -222,7 +222,10 @@ impl Display for EdgeError {
                 write!(f, "Failed to start context enricher: {message}")
             }
             EdgeError::ContextEnrichmentFailed(status_code) => {
-                write!(f, "Context enrichment failed, responding with {status_code}")
+                write!(
+                    f,
+                    "Context enrichment failed, responding with {status_code}"
+                )
             }
             EdgeError::ClientCacheError => {
                 write!(f, "Fetching client features from cache failed")
