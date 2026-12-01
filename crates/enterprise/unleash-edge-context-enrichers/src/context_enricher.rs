@@ -64,15 +64,11 @@ impl ContextEnricher {
                 match &error {
                     EnricherError::Timeout(message) => {
                         record_timeout(start.elapsed());
-                        info!(
-                            "Context enrichment timed out, falling back to original context: {message}"
-                        );
+                        info!("Context enrichment timed out: {message}");
                     }
                     _ => {
                         record_error(start.elapsed());
-                        warn!(
-                            "Failed to enrich frontend context, falling back to original context: {error}"
-                        );
+                        warn!("Failed to enrich frontend context: {error}");
                     }
                 }
                 if self.fail_on_error {
