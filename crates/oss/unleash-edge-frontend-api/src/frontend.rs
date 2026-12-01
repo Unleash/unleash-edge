@@ -29,11 +29,11 @@ const CONTEXT_ENRICHER_TIMEOUT: Duration = Duration::from_millis(250);
     get,
     path = "/frontend/all",
     context_path = "/api",
-    summary = "Get all feature flags (evaluated)",
-    description = "Returns every feature flag the provided frontend token has access to, evaluated against the given context. Includes flags that evaluate to disabled. The context is provided as query parameters, such as `userId`, `sessionId`, and `properties`.",
+    summary = "Get all evaluated feature flags",
+    description = "Returns all feature flags that the frontend token can access, evaluated against the given context, including flags that evaluate to disabled. Provide the context as query parameters. This endpoint is unavailable when Edge runs with `--disable-all-endpoint`.",
     responses(
-(status = 200, description = "Return all known feature toggles for this token in evaluated (true|false) state", body = FrontendResult),
-(status = 403, description = "Was not allowed to access features")
+(status = 200, description = "All feature flags available to the token, evaluated for the given context", body = FrontendResult),
+(status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint")
     ),
     params(Context),
     security(
@@ -58,11 +58,11 @@ pub async fn frontend_get_all_features(
     post,
     path = "/frontend/all",
     context_path = "/api",
-    summary = "Get all feature flags (evaluated, POST)",
-    description = "Returns every feature flag the provided frontend token has access to, evaluated against the given context. Includes flags that evaluate to disabled. The context is provided in the request body.",
+    summary = "Get all evaluated feature flags using POST",
+    description = "Returns all feature flags that the frontend token can access, evaluated against the given context, including flags that evaluate to disabled. Provide the context in the request body. This endpoint is unavailable when Edge runs with `--disable-all-endpoint`.",
     responses(
-        (status = 200, description = "Return all known feature toggles for this token in evaluated (true|false) state", body = FrontendResult),
-        (status = 403, description = "Was not allowed to access features")
+        (status = 200, description = "All feature flags available to the token, evaluated for the given context", body = FrontendResult),
+        (status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint")
     ),
     request_body = Context,
     security(
@@ -88,10 +88,10 @@ pub async fn frontend_post_all_features(
     path = "/frontend",
     context_path = "/api",
     summary = "Get enabled feature flags",
-    description = "Returns only the feature flags that evaluate to enabled for the given context, along with their variant and impression data settings. Intended for client-side (frontend) SDKs. The context is provided as query parameters, such as `userId`, `sessionId`, and `properties`.",
+    description = "Returns the feature flags that evaluate to enabled for the given context, with each flag's variant and impression data setting. Provide the context as query parameters, such as `userId` and `sessionId`. For custom context fields, use `properties[<name>]=<value>`.",
     responses(
-        (status = 200, description = "Return enabled feature toggles for this token in evaluated state", body = FrontendResult),
-        (status = 403, description = "Was not allowed to access features")
+        (status = 200, description = "The feature flags that evaluate to enabled for the given context", body = FrontendResult),
+        (status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint")
     ),
     params(Context),
     security(
@@ -117,11 +117,11 @@ pub async fn frontend_get_enabled_features(
     post,
     path = "/frontend",
     context_path = "/api",
-    summary = "Get enabled feature flags (POST)",
-    description = "Returns only the feature flags that evaluate to enabled for the given context, along with their variant and impression data settings. Intended for client-side (frontend) SDKs. The context is provided in the request body.",
+    summary = "Get enabled feature flags using POST",
+    description = "Returns the feature flags that evaluate to enabled for the given context, with each flag's variant and impression data setting. Provide the context in the request body.",
     responses(
-        (status = 200, description = "Return enabled feature toggles for this token in evaluated state", body = FrontendResult),
-        (status = 403, description = "Was not allowed to access features")
+        (status = 200, description = "The feature flags that evaluate to enabled for the given context", body = FrontendResult),
+        (status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint")
     ),
     request_body = Context,
     security(
@@ -146,11 +146,11 @@ pub async fn frontend_post_enabled_features(
     post,
     path = "/frontend/client/metrics",
     context_path = "/api",
-    summary = "Register frontend client usage metrics",
-    description = "Accepts usage metrics from a client-side (frontend) SDK: how many times each flag was evaluated to enabled and disabled in a time window, and how many times each variant was returned. Edge collects these metrics and forwards them to the upstream Unleash instance.",
+    summary = "Register frontend usage metrics",
+    description = "Accepts usage metrics from a frontend SDK. The metrics record how many times each flag evaluated to enabled and disabled in a time window, and how many times each variant was returned. Edge forwards the metrics to the upstream Unleash instance.",
     responses(
-        (status = 202, description = "Accepted frontend client metrics"),
-        (status = 403, description = "Was not allowed to post metrics")
+        (status = 202, description = "The metrics were accepted"),
+        (status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint")
     ),
     request_body = ClientMetrics,
     security(
@@ -178,11 +178,11 @@ pub async fn frontend_post_metrics(
     post,
     path = "/frontend/client/register",
     context_path = "/api",
-    summary = "Register a frontend client SDK",
-    description = "Registers a client-side (frontend) SDK instance (application name, instance ID, SDK version, and so on) so it appears in the upstream Unleash instance's application overview. Edge collects the registration and forwards it upstream.",
+    summary = "Register a frontend SDK",
+    description = "Registers a frontend SDK instance with its application name, instance ID, and SDK version. Edge forwards the registration to the upstream Unleash instance, where it appears in the application overview.",
     responses(
-        (status = 202, description = "Accepted frontend client application registration"),
-        (status = 403, description = "Was not allowed to register client application")
+        (status = 202, description = "The registration was accepted"),
+        (status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint")
     ),
     request_body = ClientApplication,
     security(
@@ -212,15 +212,15 @@ pub async fn frontend_register_client(
     path = "/frontend/features/{feature_name}",
     context_path = "/api",
     summary = "Get a single evaluated feature flag",
-    description = "Returns the evaluated state of a single feature flag, looked up by name, for the given context. The context is provided as query parameters. Returns a 404 if the flag does not exist or is not available to the token.",
+    description = "Returns the evaluated state of a single feature flag by name for the given context. Provide the context as query parameters. Returns `404` if the flag doesn't exist or the token can't access it.",
     params(
-        ("feature_name" = String, Path, description = "The name of the feature"),
+        ("feature_name" = String, Path, description = "The name of the feature flag"),
         Context
     ),
     responses(
-        (status = 200, description = "Return evaluated state for a single feature", body = EvaluatedToggle),
-        (status = 403, description = "Was not allowed to access features"),
-        (status = 404, description = "The feature was not found")
+        (status = 200, description = "The evaluated state of the feature flag", body = EvaluatedToggle),
+        (status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint"),
+        (status = 404, description = "The feature flag was not found")
     ),
     security(
         ("Authorization" = [])
@@ -253,15 +253,15 @@ pub async fn frontend_get_feature(
     post,
     path = "/frontend/features/{feature_name}",
     context_path = "/api",
-    summary = "Get a single evaluated feature flag (POST)",
-    description = "Returns the evaluated state of a single feature flag, looked up by name, for the given context. The context is provided in the request body. Returns a 404 if the flag does not exist or is not available to the token.",
+    summary = "Get a single evaluated feature flag using POST",
+    description = "Returns the evaluated state of a single feature flag by name for the given context. Provide the context in the request body. Returns `404` if the flag doesn't exist or the token can't access it.",
     params(
-        ("feature_name" = String, Path, description = "The name of the feature")
+        ("feature_name" = String, Path, description = "The name of the feature flag")
     ),
     responses(
-        (status = 200, description = "Return evaluated state for a single feature", body = EvaluatedToggle),
-        (status = 403, description = "Was not allowed to access features"),
-        (status = 404, description = "The feature was not found")
+        (status = 200, description = "The evaluated state of the feature flag", body = EvaluatedToggle),
+        (status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint"),
+        (status = 404, description = "The feature flag was not found")
     ),
     request_body = Context,
     security(

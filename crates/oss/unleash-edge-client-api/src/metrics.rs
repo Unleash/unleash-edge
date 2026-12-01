@@ -17,10 +17,10 @@ use unleash_types::client_metrics::{ClientMetrics, ConnectVia};
     path = "/metrics",
     context_path = "/api/client",
     summary = "Register client usage metrics",
-    description = "Accepts usage metrics from a server-side SDK: how many times each flag was evaluated to enabled and disabled in a time window, and how many times each variant was returned. Edge collects these metrics and forwards them to the upstream Unleash instance.",
+    description = "Accepts usage metrics from a backend SDK. The metrics record how many times each flag evaluated to enabled and disabled in a time window, and how many times each variant was returned. Edge forwards the metrics to the upstream Unleash instance.",
     responses(
-        (status = 202, description = "Accepted client metrics"),
-        (status = 403, description = "Was not allowed to post metrics"),
+        (status = 202, description = "The metrics were accepted"),
+        (status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint"),
     ),
     request_body = ClientMetrics,
     security(
@@ -42,10 +42,10 @@ post,
 path = "/bulk",
 context_path = "/api/client/metrics",
 summary = "Send metrics in bulk",
-description = "Accepts batched client applications and metrics from multiple clients in a single request. Edge collects these metrics and forwards them to the upstream Unleash instance.",
+description = "Accepts application registrations and usage metrics from multiple clients in a single request. Edge keeps the metrics that match the token's environment and forwards them to the upstream Unleash instance.",
 responses(
-(status = 202, description = "Accepted bulk metrics"),
-(status = 403, description = "Was not allowed to post bulk metrics")
+(status = 202, description = "The metrics were accepted"),
+(status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint")
 ),
 request_body = BatchMetricsRequestBody,
 security(

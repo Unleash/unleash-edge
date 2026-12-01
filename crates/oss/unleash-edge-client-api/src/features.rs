@@ -21,12 +21,12 @@ use unleash_types::client_features::{ClientFeature, ClientFeatures};
     path = "/features",
     context_path = "/api/client",
     summary = "Get feature flags",
-    description = "Returns the feature flag configuration (flags, strategies, and segments) that the provided client token has access to, served from Edge's cache. Intended for server-side SDKs. Use the `namePrefix` query parameter to only return flags whose name starts with the given prefix.",
+    description = "Returns the configuration of all feature flags that the backend token can access, including strategies and segments. Edge serves the response from its cache. To return only flags whose names start with a given prefix, use the `namePrefix` query parameter.",
     params(FeatureFilters),
     responses(
-        (status = 200, description = "Return feature toggles for this token", body = ClientFeatures),
-        (status = 403, description = "Was not allowed to access features"),
-        (status = 400, description = "Invalid parameters used")
+        (status = 200, description = "The feature flags available to the token", body = ClientFeatures),
+        (status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint"),
+        (status = 400, description = "The query parameters are invalid")
     ),
     security(
         ("Authorization" = [])
@@ -45,13 +45,13 @@ pub async fn get_features(
     post,
     path = "/features",
     context_path = "/api/client",
-    summary = "Get feature flags (POST)",
-    description = "Returns the same response as the GET variant of this endpoint. Filters are still provided as query parameters, such as `namePrefix`, not in the request body.",
+    summary = "Get feature flags using POST",
+    description = "Returns the same response as `GET /api/client/features`. Provide `namePrefix` as a query parameter, not in the request body.",
     params(FeatureFilters),
     responses(
-        (status = 200, description = "Return feature toggles for this token", body = ClientFeatures),
-        (status = 403, description = "Was not allowed to access features"),
-        (status = 400, description = "Invalid parameters used")
+        (status = 200, description = "The feature flags available to the token", body = ClientFeatures),
+        (status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint"),
+        (status = 400, description = "The query parameters are invalid")
     ),
     security(
         ("Authorization" = [])
@@ -71,14 +71,14 @@ pub async fn post_features(
     path = "/features/{feature_name}",
     context_path = "/api/client",
     summary = "Get a single feature flag",
-    description = "Returns the configuration of a single feature flag, looked up by name, if the provided client token has access to it. Returns a 404 if the flag does not exist or is not available to the token.",
+    description = "Returns the configuration of a single feature flag by name. Returns `404` if the flag doesn't exist or the token can't access it.",
     params(
-        ("feature_name" = String, Path, description = "The name of the feature")
+        ("feature_name" = String, Path, description = "The name of the feature flag")
     ),
     responses(
-        (status = 200, description = "Return a single feature toggle for this token", body = ClientFeature),
-        (status = 403, description = "Was not allowed to access features"),
-        (status = 404, description = "The feature was not found")
+        (status = 200, description = "The configuration of the feature flag", body = ClientFeature),
+        (status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint"),
+        (status = 404, description = "The feature flag was not found")
     ),
     security(
         ("Authorization" = [])
