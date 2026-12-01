@@ -33,7 +33,7 @@ impl ApplicationLicenseState {
         match self.0.load(Ordering::Acquire) {
             0 => LicenseState::Valid,
             1 => LicenseState::Invalid,
-            3 => LicenseState::Expired,
+            2 => LicenseState::Expired,
             _ => {
                 warn!("Invalid license state detected, defaulting to Invalid");
                 LicenseState::Invalid
@@ -43,5 +43,26 @@ impl ApplicationLicenseState {
 
     pub fn set(&self, v: LicenseState) {
         self.0.store(v as u8, Ordering::Release)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn license_state_round_trips_through_application_state() {
+        for state in [
+            LicenseState::Valid,
+            LicenseState::Invalid,
+            LicenseState::Expired,
+        ] {
+            let app_state = ApplicationLicenseState::new(state);
+            assert_eq!(app_state.get(), state);
+
+            let app_state = ApplicationLicenseState::new(LicenseState::Valid);
+            app_state.set(state);
+            assert_eq!(app_state.get(), state);
+        }
     }
 }
