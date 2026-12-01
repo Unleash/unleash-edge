@@ -90,6 +90,7 @@ opentelemetry_sdk = { version = "0.33.1", features = [
     "rt-tokio",
     "spec_unstable_metrics_views",
 ] }
+papaya = { version = "0.2.5" }
 p12-keystore = { version = "0.4.1" }
 pkix = { version = "0.2.6" }
 pretty_assertions = { version = "1.4.1" }
