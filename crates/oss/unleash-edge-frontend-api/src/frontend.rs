@@ -46,9 +46,7 @@ pub async fn frontend_get_all_features(
     headers: HeaderMap,
     QsQueryCfg(context): QsQueryCfg<Context>,
 ) -> EdgeJsonResult<FrontendResult> {
-    let context = try_enrich(&app_state, &context, &headers)
-        .await
-        .unwrap_or(context);
+    let context = try_enrich(&app_state, context, &headers).await?;
     all_features(app_state, edge_token, &context, client_ip)
 }
 
@@ -73,9 +71,7 @@ pub async fn frontend_post_all_features(
     headers: HeaderMap,
     Json(context): Json<Context>,
 ) -> EdgeJsonResult<FrontendResult> {
-    let context = try_enrich(&app_state, &context, &headers)
-        .await
-        .unwrap_or(context);
+    let context = try_enrich(&app_state, context, &headers).await?;
     all_features(app_state, edge_token, &context, client_ip)
 }
 
@@ -100,9 +96,7 @@ pub async fn frontend_get_enabled_features(
     headers: HeaderMap,
     QsQueryCfg(context): QsQueryCfg<Context>,
 ) -> EdgeJsonResult<FrontendResult> {
-    let context = try_enrich(&app_state, &context, &headers)
-        .await
-        .unwrap_or(context);
+    let context = try_enrich(&app_state, context, &headers).await?;
 
     enabled_features(app_state, edge_token, &context, client_ip)
 }
@@ -128,9 +122,7 @@ pub async fn frontend_post_enabled_features(
     headers: HeaderMap,
     Json(context): Json<Context>,
 ) -> EdgeJsonResult<FrontendResult> {
-    let context = try_enrich(&app_state, &context, &headers)
-        .await
-        .unwrap_or(context);
+    let context = try_enrich(&app_state, context, &headers).await?;
     enabled_features(app_state, edge_token, &context, client_ip)
 }
 
@@ -221,9 +213,7 @@ pub async fn frontend_get_feature(
     ClientIp(client_ip): ClientIp,
     headers: HeaderMap,
 ) -> EdgeJsonResult<EvaluatedToggle> {
-    let context = try_enrich(&app_state, &context, &headers)
-        .await
-        .unwrap_or(context);
+    let context = try_enrich(&app_state, context, &headers).await?;
     evaluate_feature(
         &app_state.token_cache,
         &app_state.engine_cache,
@@ -261,9 +251,7 @@ pub async fn frontend_post_feature(
     headers: HeaderMap,
     Json(context): Json<Context>,
 ) -> EdgeJsonResult<EvaluatedToggle> {
-    let context = try_enrich(&app_state, &context, &headers)
-        .await
-        .unwrap_or(context);
+    let context = try_enrich(&app_state, context, &headers).await?;
     evaluate_feature(
         &app_state.token_cache,
         &app_state.engine_cache,
@@ -277,13 +265,15 @@ pub async fn frontend_post_feature(
 
 async fn try_enrich(
     app_state: &FrontendState,
-    context: &Context,
+    context: Context,
     headers: &HeaderMap,
-) -> Option<Context> {
-    app_state
+) -> EdgeResult<Context> {
+    Ok(app_state
         .context_enricher
-        .try_enrich(context, headers, CONTEXT_ENRICHER_TIMEOUT)
+        .try_enrich(&context, headers, CONTEXT_ENRICHER_TIMEOUT)
         .await
+        .map_err(EdgeError::ContextEnricherError)?
+        .unwrap_or(context))
 }
 
 #[instrument(skip(token_cache, engine_cache, edge_token, feature_name, incoming_context))]
@@ -1158,13 +1148,55 @@ mod tests {
         }
 
         async fn context_enricher_for(source: &str) -> ContextEnricher {
+            context_enricher_with(source, false).await
+        }
+
+        async fn context_enricher_with(source: &str, fail_on_error: bool) -> ContextEnricher {
             let script = write_temp_enricher(source);
             ContextEnricher::start(
                 NonZeroU32::new(1).expect("worker count should be non-zero"),
                 script.to_path_buf(),
+                fail_on_error,
             )
             .await
             .expect("failed to start context enricher")
+        }
+
+        #[tokio::test]
+        async fn frontend_requests_fail_when_enrichment_fails_and_fail_on_error_is_set() {
+            if !node_is_available() {
+                return;
+            }
+
+            let token_cache = Arc::new(TokenCache::new());
+            let mut frontend_token = EdgeToken::from_str("*:development.abc123")
+                .expect("Failed to parse frontend token");
+            frontend_token.token_type = Some(TokenType::Frontend);
+            frontend_token.status = TokenValidationStatus::Validated;
+            let engine_state = EngineState::default();
+            engine_state.take_state(UpdateMessage::FullResponse(
+                client_features_with_constraint_requiring_user_id_of_seven(),
+            ));
+            let engine_cache = Arc::new(EngineCache::new());
+            engine_cache.insert(cache_key(&frontend_token), engine_state);
+            let mut test_state = TestState::from_caches(token_cache, engine_cache);
+            test_state.frontend.context_enricher = context_enricher_with(
+                r#"
+                module.exports = async () => {
+                    throw new Error("enrichment failed");
+                };
+                "#,
+                true,
+            )
+            .await;
+            let server = frontend_test_server(test_state, true);
+
+            let res = server
+                .get("/frontend?userId=7")
+                .add_header("Authorization", frontend_token.token)
+                .await;
+
+            assert_eq!(res.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
         }
 
         #[tokio::test]

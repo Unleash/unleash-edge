@@ -17,21 +17,27 @@ use crate::{
 #[derive(Clone)]
 pub struct ContextEnricher {
     worker_pool: Option<Arc<WorkerPool>>,
+    fail_on_error: bool,
 }
 
 impl ContextEnricher {
     pub fn disabled() -> Self {
-        Self { worker_pool: None }
+        Self {
+            worker_pool: None,
+            fail_on_error: false,
+        }
     }
 
     pub async fn start(
         worker_count: NonZeroU32,
         script_path: PathBuf,
+        fail_on_error: bool,
     ) -> Result<Self, EnricherError> {
         Ok(Self {
             worker_pool: Some(Arc::new(
                 WorkerPool::start(worker_count, script_path).await?,
             )),
+            fail_on_error,
         })
     }
 
@@ -40,8 +46,10 @@ impl ContextEnricher {
         context: &Context,
         headers: &HeaderMap,
         timeout: Duration,
-    ) -> Option<Context> {
-        let worker_pool = self.worker_pool.as_ref()?;
+    ) -> Result<Option<Context>, String> {
+        let Some(worker_pool) = self.worker_pool.as_ref() else {
+            return Ok(None);
+        };
         let start = Instant::now();
 
         match worker_pool
@@ -50,10 +58,10 @@ impl ContextEnricher {
         {
             Ok(enriched_context) => {
                 record_enrichment(start.elapsed());
-                Some(enriched_context)
+                Ok(Some(enriched_context))
             }
             Err(error) => {
-                match error {
+                match &error {
                     EnricherError::Timeout(message) => {
                         record_timeout(start.elapsed());
                         info!(
@@ -67,7 +75,11 @@ impl ContextEnricher {
                         );
                     }
                 }
-                None
+                if self.fail_on_error {
+                    Err(error.to_string())
+                } else {
+                    Ok(None)
+                }
             }
         }
     }

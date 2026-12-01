@@ -20,8 +20,8 @@ mod disabled {
             _context: &Context,
             _: &HeaderMap,
             _: Duration,
-        ) -> Option<Context> {
-            None
+        ) -> Result<Option<Context>, String> {
+            Ok(None)
         }
     }
 }

@@ -359,6 +359,9 @@ pub struct ContextEnricherArgs {
 
     #[clap(long, env, hide = true, requires = "context_enricher_script")]
     pub context_enricher_workers: Option<NonZeroU32>,
+
+    #[clap(long, env, hide = true, requires = "context_enricher_script")]
+    pub context_enricher_fail_on_error: bool,
 }
 
 fn string_to_header(s: &str) -> Result<(HeaderName, HeaderValue), String> {
