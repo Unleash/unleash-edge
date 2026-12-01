@@ -1,4 +1,4 @@
-use http::HeaderMap;
+use http::{HeaderMap, StatusCode};
 use std::{
     num::NonZeroU32,
     path::PathBuf,
@@ -46,7 +46,7 @@ impl ContextEnricher {
         context: &Context,
         headers: &HeaderMap,
         timeout: Duration,
-    ) -> Result<Option<Context>, String> {
+    ) -> Result<Option<Context>, StatusCode> {
         let Some(worker_pool) = self.worker_pool.as_ref() else {
             return Ok(None);
         };
@@ -61,18 +61,20 @@ impl ContextEnricher {
                 Ok(Some(enriched_context))
             }
             Err(error) => {
-                match &error {
+                let status = match error {
                     EnricherError::Timeout(message) => {
                         record_timeout(start.elapsed());
                         info!("Context enrichment timed out: {message}");
+                        StatusCode::GATEWAY_TIMEOUT
                     }
                     _ => {
                         record_error(start.elapsed());
                         warn!("Failed to enrich frontend context: {error}");
+                        StatusCode::INTERNAL_SERVER_ERROR
                     }
-                }
+                };
                 if self.fail_on_error {
-                    Err(error.to_string())
+                    Err(status)
                 } else {
                     Ok(None)
                 }

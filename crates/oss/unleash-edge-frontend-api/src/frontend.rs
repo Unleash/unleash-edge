@@ -272,7 +272,7 @@ async fn try_enrich(
         .context_enricher
         .try_enrich(&context, headers, CONTEXT_ENRICHER_TIMEOUT)
         .await
-        .map_err(EdgeError::ContextEnricherError)?
+        .map_err(EdgeError::ContextEnrichmentFailed)?
         .unwrap_or(context))
 }
 
@@ -1162,12 +1162,7 @@ mod tests {
             .expect("failed to start context enricher")
         }
 
-        #[tokio::test]
-        async fn frontend_requests_fail_when_enrichment_fails_and_fail_on_error_is_set() {
-            if !node_is_available() {
-                return;
-            }
-
+        async fn status_with_fail_on_error(source: &str) -> StatusCode {
             let token_cache = Arc::new(TokenCache::new());
             let mut frontend_token = EdgeToken::from_str("*:development.abc123")
                 .expect("Failed to parse frontend token");
@@ -1180,23 +1175,48 @@ mod tests {
             let engine_cache = Arc::new(EngineCache::new());
             engine_cache.insert(cache_key(&frontend_token), engine_state);
             let mut test_state = TestState::from_caches(token_cache, engine_cache);
-            test_state.frontend.context_enricher = context_enricher_with(
+            test_state.frontend.context_enricher = context_enricher_with(source, true).await;
+            let server = frontend_test_server(test_state, true);
+
+            server
+                .get("/frontend?userId=7")
+                .add_header("Authorization", frontend_token.token)
+                .await
+                .status_code()
+        }
+
+        #[tokio::test]
+        async fn enrichment_error_fails_request_with_500_when_fail_on_error_is_set() {
+            if !node_is_available() {
+                return;
+            }
+
+            let status = status_with_fail_on_error(
                 r#"
                 module.exports = async () => {
                     throw new Error("enrichment failed");
                 };
                 "#,
-                true,
             )
             .await;
-            let server = frontend_test_server(test_state, true);
 
-            let res = server
-                .get("/frontend?userId=7")
-                .add_header("Authorization", frontend_token.token)
-                .await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        }
 
-            assert_eq!(res.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+        #[tokio::test]
+        async fn enrichment_timeout_fails_request_with_504_when_fail_on_error_is_set() {
+            if !node_is_available() {
+                return;
+            }
+
+            let status = status_with_fail_on_error(
+                r#"
+                module.exports = () => new Promise(() => {});
+                "#,
+            )
+            .await;
+
+            assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
         }
 
         #[tokio::test]
