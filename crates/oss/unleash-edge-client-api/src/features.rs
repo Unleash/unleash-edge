@@ -25,6 +25,7 @@ use unleash_types::client_features::{ClientFeature, ClientFeatures};
     params(FeatureFilters),
     responses(
         (status = 200, description = "The feature flags available to the token", body = ClientFeatures),
+        (status = 401, description = "Edge could not confirm that the token is valid"),
         (status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint"),
         (status = 400, description = "The query parameters are invalid")
     ),
@@ -50,6 +51,7 @@ pub async fn get_features(
     params(FeatureFilters),
     responses(
         (status = 200, description = "The feature flags available to the token", body = ClientFeatures),
+        (status = 401, description = "Edge could not confirm that the token is valid"),
         (status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint"),
         (status = 400, description = "The query parameters are invalid")
     ),
@@ -77,6 +79,7 @@ pub async fn post_features(
     ),
     responses(
         (status = 200, description = "The configuration of the feature flag", body = ClientFeature),
+        (status = 401, description = "Edge could not confirm that the token is valid"),
         (status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint"),
         (status = 404, description = "The feature flag was not found")
     ),
