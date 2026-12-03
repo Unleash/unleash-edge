@@ -23,3 +23,5 @@ heaptrack.*
 htmlreport
 test-results.lcov
 *-manifest.json
+# Local, untracked agent instructions
+*.local.md
