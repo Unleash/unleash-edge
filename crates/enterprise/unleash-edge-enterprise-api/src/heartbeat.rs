@@ -16,6 +16,7 @@ use utoipa::IntoParams;
 #[derive(Clone, Debug, Deserialize, IntoParams)]
 #[serde(rename_all = "camelCase")]
 struct ConnectionId {
+    /// The ULID that identifies the downstream Edge instance's connection
     #[param(value_type = String, example = "01J5X6F2Q9H8K4R1S2T3U4V5W6")]
     #[serde(deserialize_with = "deserialize_ulid")]
     pub connection_id: Ulid,
@@ -33,11 +34,11 @@ where
     path = "/heartbeat",
     post,
     context_path = "/api/client/edge-licensing",
-    summary = "Edge instance heartbeat",
-    description = "Lets a downstream Edge instance report that it is connected. Edge attempts to forward the connection upstream asynchronously and returns 202 with its current license state in the `edgeLicenseState` response field.",
+    summary = "Send an Edge instance heartbeat",
+    description = "Accepts a heartbeat from a downstream Edge instance, identified by the `connectionId` query parameter. Edge forwards the heartbeat upstream asynchronously and returns `202` with its own license state in the `edgeLicenseState` field.",
+    params(ConnectionId),
     responses(
-        (status = 202, description = "Connection id was accepted and will be forwarded to Unleash Server soon", body = HeartbeatResponse),
-        (status = 503, description = "Upstream Edge instance was unable to license itself and so cannot license downstream instances"),
+        (status = 202, description = "The heartbeat was accepted and is forwarded to the upstream Unleash instance", body = HeartbeatResponse),
     ),
     security(
         ("Authorization" = [])

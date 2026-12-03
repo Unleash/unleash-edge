@@ -30,11 +30,11 @@ impl FromRef<AppState> for EdgeApiState {
 #[utoipa::path(
     post,
     path = "/edge/validate",
-    summary = "Check which tokens are valid",
-    description = "Accepts a list of tokens and returns the valid ones, along with their type and the projects and environment they have access to. Returns a 400 if too many tokens are sent in a single request.",
+    summary = "Validate tokens",
+    description = "Accepts a list of tokens and returns the valid ones with their type, projects, and environment. Returns `400` if the request contains more tokens than the limit, which is 100 by default and set with `--max-tokens-per-validate`.",
     responses(
-        (status = 200, description = "Return valid tokens from list of tokens passed in to validate", body = ValidatedTokens),
-        (status = 400, description = "Too many tokens in a single request")
+        (status = 200, description = "The valid tokens from the request", body = ValidatedTokens),
+        (status = 400, description = "The request contains too many tokens")
     ),
     request_body = TokenStrings
 )]
