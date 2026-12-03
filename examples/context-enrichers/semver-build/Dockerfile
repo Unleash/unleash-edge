@@ -1,4 +1,4 @@
-FROM docker.io/rust:1.96-bookworm AS builder
+FROM docker.io/rust:1.100-bookworm AS builder
 
 WORKDIR /app
 
