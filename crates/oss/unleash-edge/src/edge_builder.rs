@@ -476,6 +476,7 @@ pub enum ContextEnricherConfig {
     Enabled {
         script_path: PathBuf,
         worker_count: NonZeroU32,
+        fail_on_error: bool,
     },
 }
 
@@ -490,6 +491,7 @@ impl From<&EdgeArgs> for ContextEnricherConfig {
                         .context_enricher
                         .context_enricher_workers
                         .unwrap_or_else(|| NonZeroU32::new(1).unwrap()),
+                    fail_on_error: edge_args.context_enricher.context_enricher_fail_on_error,
                 };
             }
         }
@@ -681,7 +683,8 @@ async fn build_context_enricher(
         ContextEnricherConfig::Enabled {
             script_path,
             worker_count,
-        } => ContextEnricher::start(worker_count, script_path)
+            fail_on_error,
+        } => ContextEnricher::start(worker_count, script_path, fail_on_error)
             .await
             .map_err(|error| EdgeError::ContextEnricherError(error.to_string())),
     }
