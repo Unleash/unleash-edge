@@ -29,6 +29,8 @@ const CONTEXT_ENRICHER_TIMEOUT: Duration = Duration::from_millis(250);
     get,
     path = "/frontend/all",
     context_path = "/api",
+    summary = "Get all feature flags (evaluated)",
+    description = "Returns every feature flag the provided frontend token has access to, evaluated against the given context. Includes flags that evaluate to disabled. The context is provided as query parameters, such as `userId`, `sessionId`, and `properties`.",
     responses(
 (status = 200, description = "Return all known feature toggles for this token in evaluated (true|false) state", body = FrontendResult),
 (status = 403, description = "Was not allowed to access features")
@@ -54,6 +56,8 @@ pub async fn frontend_get_all_features(
     post,
     path = "/frontend/all",
     context_path = "/api",
+    summary = "Get all feature flags (evaluated, POST)",
+    description = "Returns every feature flag the provided frontend token has access to, evaluated against the given context. Includes flags that evaluate to disabled. The context is provided in the request body.",
     responses(
         (status = 200, description = "Return all known feature toggles for this token in evaluated (true|false) state", body = FrontendResult),
         (status = 403, description = "Was not allowed to access features")
@@ -79,6 +83,8 @@ pub async fn frontend_post_all_features(
     get,
     path = "/frontend",
     context_path = "/api",
+    summary = "Get enabled feature flags",
+    description = "Returns only the feature flags that evaluate to enabled for the given context, along with their variant and impression data settings. Intended for client-side (frontend) SDKs. The context is provided as query parameters, such as `userId`, `sessionId`, and `properties`.",
     responses(
         (status = 200, description = "Return enabled feature toggles for this token in evaluated state", body = FrontendResult),
         (status = 403, description = "Was not allowed to access features")
@@ -105,6 +111,8 @@ pub async fn frontend_get_enabled_features(
     post,
     path = "/frontend",
     context_path = "/api",
+    summary = "Get enabled feature flags (POST)",
+    description = "Returns only the feature flags that evaluate to enabled for the given context, along with their variant and impression data settings. Intended for client-side (frontend) SDKs. The context is provided in the request body.",
     responses(
         (status = 200, description = "Return enabled feature toggles for this token in evaluated state", body = FrontendResult),
         (status = 403, description = "Was not allowed to access features")
@@ -130,6 +138,8 @@ pub async fn frontend_post_enabled_features(
     post,
     path = "/frontend/client/metrics",
     context_path = "/api",
+    summary = "Register frontend client usage metrics",
+    description = "Accepts usage metrics from a client-side (frontend) SDK: how many times each flag was evaluated to enabled and disabled in a time window, and how many times each variant was returned. Edge collects these metrics and forwards them to the upstream Unleash instance.",
     responses(
         (status = 202, description = "Accepted frontend client metrics"),
         (status = 403, description = "Was not allowed to post metrics")
@@ -160,6 +170,8 @@ pub async fn frontend_post_metrics(
     post,
     path = "/frontend/client/register",
     context_path = "/api",
+    summary = "Register a frontend client SDK",
+    description = "Registers a client-side (frontend) SDK instance (application name, instance ID, SDK version, and so on) so it appears in the upstream Unleash instance's application overview. Edge collects the registration and forwards it upstream.",
     responses(
         (status = 202, description = "Accepted frontend client application registration"),
         (status = 403, description = "Was not allowed to register client application")
@@ -191,6 +203,8 @@ pub async fn frontend_register_client(
     get,
     path = "/frontend/features/{feature_name}",
     context_path = "/api",
+    summary = "Get a single evaluated feature flag",
+    description = "Returns the evaluated state of a single feature flag, looked up by name, for the given context. The context is provided as query parameters. Returns a 404 if the flag does not exist or is not available to the token.",
     params(
         ("feature_name" = String, Path, description = "The name of the feature"),
         Context
@@ -229,6 +243,8 @@ pub async fn frontend_get_feature(
     post,
     path = "/frontend/features/{feature_name}",
     context_path = "/api",
+    summary = "Get a single evaluated feature flag (POST)",
+    description = "Returns the evaluated state of a single feature flag, looked up by name, for the given context. The context is provided in the request body. Returns a 404 if the flag does not exist or is not available to the token.",
     params(
         ("feature_name" = String, Path, description = "The name of the feature")
     ),
