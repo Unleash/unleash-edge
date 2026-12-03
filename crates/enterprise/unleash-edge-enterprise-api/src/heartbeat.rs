@@ -39,7 +39,6 @@ where
     params(ConnectionId),
     responses(
         (status = 202, description = "The heartbeat was accepted and is forwarded to the upstream Unleash instance", body = HeartbeatResponse),
-        (status = 503, description = "Upstream Edge instance was unable to license itself and so cannot license downstream instances"),
     ),
     security(
         ("Authorization" = [])
