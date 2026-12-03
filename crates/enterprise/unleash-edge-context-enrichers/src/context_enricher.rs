@@ -1,4 +1,4 @@
-use http::HeaderMap;
+use http::{HeaderMap, StatusCode};
 use std::{
     num::NonZeroU32,
     path::PathBuf,
@@ -17,21 +17,27 @@ use crate::{
 #[derive(Clone)]
 pub struct ContextEnricher {
     worker_pool: Option<Arc<WorkerPool>>,
+    fail_on_error: bool,
 }
 
 impl ContextEnricher {
     pub fn disabled() -> Self {
-        Self { worker_pool: None }
+        Self {
+            worker_pool: None,
+            fail_on_error: false,
+        }
     }
 
     pub async fn start(
         worker_count: NonZeroU32,
         script_path: PathBuf,
+        fail_on_error: bool,
     ) -> Result<Self, EnricherError> {
         Ok(Self {
             worker_pool: Some(Arc::new(
                 WorkerPool::start(worker_count, script_path).await?,
             )),
+            fail_on_error,
         })
     }
 
@@ -40,8 +46,10 @@ impl ContextEnricher {
         context: &Context,
         headers: &HeaderMap,
         timeout: Duration,
-    ) -> Option<Context> {
-        let worker_pool = self.worker_pool.as_ref()?;
+    ) -> Result<Option<Context>, StatusCode> {
+        let Some(worker_pool) = self.worker_pool.as_ref() else {
+            return Ok(None);
+        };
         let start = Instant::now();
 
         match worker_pool
@@ -50,24 +58,26 @@ impl ContextEnricher {
         {
             Ok(enriched_context) => {
                 record_enrichment(start.elapsed());
-                Some(enriched_context)
+                Ok(Some(enriched_context))
             }
             Err(error) => {
-                match error {
+                let status = match error {
                     EnricherError::Timeout(message) => {
                         record_timeout(start.elapsed());
-                        info!(
-                            "Context enrichment timed out, falling back to original context: {message}"
-                        );
+                        info!("Context enrichment timed out: {message}");
+                        StatusCode::GATEWAY_TIMEOUT
                     }
                     _ => {
                         record_error(start.elapsed());
-                        warn!(
-                            "Failed to enrich frontend context, falling back to original context: {error}"
-                        );
+                        warn!("Failed to enrich frontend context: {error}");
+                        StatusCode::INTERNAL_SERVER_ERROR
                     }
+                };
+                if self.fail_on_error {
+                    Err(status)
+                } else {
+                    Ok(None)
                 }
-                None
             }
         }
     }
