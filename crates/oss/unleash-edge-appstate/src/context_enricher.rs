@@ -3,7 +3,7 @@ pub use unleash_edge_context_enrichers::ContextEnricher;
 
 #[cfg(not(feature = "enterprise"))]
 mod disabled {
-    use axum::http::HeaderMap;
+    use axum::http::{HeaderMap, StatusCode};
     use std::time::Duration;
     use unleash_types::client_features::Context;
 
@@ -20,8 +20,8 @@ mod disabled {
             _context: &Context,
             _: &HeaderMap,
             _: Duration,
-        ) -> Option<Context> {
-            None
+        ) -> Result<Option<Context>, StatusCode> {
+            Ok(None)
         }
     }
 }

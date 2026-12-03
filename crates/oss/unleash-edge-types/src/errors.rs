@@ -93,6 +93,7 @@ pub enum EdgeError {
     ClientFeaturesParseError(String),
     ClientHydrationFailed(String),
     ContextEnricherError(String),
+    ContextEnrichmentFailed(StatusCode),
     ClientRegisterError,
     ContextParseError,
     EdgeMetricsError(String),
@@ -220,6 +221,12 @@ impl Display for EdgeError {
             EdgeError::ContextEnricherError(message) => {
                 write!(f, "Failed to start context enricher: {message}")
             }
+            EdgeError::ContextEnrichmentFailed(status_code) => {
+                write!(
+                    f,
+                    "Context enrichment failed, responding with {status_code}"
+                )
+            }
             EdgeError::ClientCacheError => {
                 write!(f, "Fetching client features from cache failed")
             }
@@ -279,6 +286,7 @@ impl IntoResponse for EdgeError {
             EdgeError::ClientFeaturesParseError(_) => Response::builder().status(self.status_code()).body(Body::empty()),
             EdgeError::ClientHydrationFailed(_) => Response::builder().status(self.status_code()).body(Body::empty()),
             EdgeError::ContextEnricherError(_) => Response::builder().status(self.status_code()).body(Body::empty()),
+            EdgeError::ContextEnrichmentFailed(_) => Response::builder().status(self.status_code()).body(Body::empty()),
             EdgeError::ClientRegisterError => Response::builder().status(self.status_code()).body(Body::empty()),
             EdgeError::ContextParseError => Response::builder().status(self.status_code()).body(Body::empty()),
             EdgeError::EdgeMetricsError(_) => Response::builder().status(self.status_code()).body(Body::empty()),
@@ -365,6 +373,7 @@ impl EdgeError {
             EdgeError::ReadyCheckError(_) => StatusCode::INTERNAL_SERVER_ERROR,
             EdgeError::ClientHydrationFailed(_) => StatusCode::INTERNAL_SERVER_ERROR,
             EdgeError::ContextEnricherError(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            EdgeError::ContextEnrichmentFailed(status_code) => *status_code,
             EdgeError::ClientCacheError => StatusCode::INTERNAL_SERVER_ERROR,
             EdgeError::NotReady => StatusCode::SERVICE_UNAVAILABLE,
             EdgeError::InvalidToken => StatusCode::FORBIDDEN,
