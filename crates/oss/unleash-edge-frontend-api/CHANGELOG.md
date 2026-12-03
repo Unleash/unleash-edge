@@ -1,4 +1,9 @@
 
+## [unleash-edge-v20.7.0] - 2026-12-03
+
+### 🚀 Features
+- opt-in to fail frontend requests when context enrichment fails (#2093) (by @HenrikBacher) - #2093
+
 ## [unleash-edge-v20.6.5] - 2026-11-17
 
 ### 🐛 Bug Fixes

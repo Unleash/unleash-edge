@@ -1,4 +1,13 @@
 
+## [unleash-edge-v20.7.0] - 2026-12-03
+
+### 🚀 Features
+- opt-in to fail frontend requests when context enrichment fails (#2093) (by @HenrikBacher) - #2093
+
+### 🐛 Bug Fixes
+- bound Prometheus label cardinality driven by request input (#2082) (by @chriswk) - #2082
+- bound token cache growth driven by unauthenticated input (#2081) (by @chriswk) - #2081
+
 ## [unleash-edge-v20.6.5] - 2026-11-17
 
 ### 🐛 Bug Fixes
