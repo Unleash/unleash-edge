@@ -1,4 +1,10 @@
 
+## [unleash-edge-v20.6.6] - 2026-12-02
+
+### 🐛 Bug Fixes
+- bound token cache growth driven by unauthenticated input (#2081) (by @chriswk) - #2081
+- token redaction for v2 (#2086) (by @gastonfournier) - #2086
+
 ## [unleash-edge-v20.6.5] - 2026-11-17
 
 ## [unleash-edge-v20.6.4] - 2026-11-04
