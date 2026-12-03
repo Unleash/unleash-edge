@@ -5833,6 +5833,11 @@ dependencies = [
 [[package]]
 name = "unleash-edge-consumption"
 version = "20.6.5"
+dependencies = [
+ "base64 0.23.1",
+ "sha2",
+ "test-case",
+]
 
 [[package]]
 name = "unleash-edge-context-enrichers"

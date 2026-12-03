@@ -8,3 +8,10 @@ edition.workspace = true
 repository.workspace = true
 license.workspace = true
 publish = false
+
+[dependencies]
+base64 = { workspace = true }
+sha2 = { workspace = true }
+
+[dev-dependencies]
+test-case = { workspace = true }
