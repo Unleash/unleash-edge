@@ -1,4 +1,14 @@
 
+## [unleash-edge-v20.7.0] - 2026-12-03
+
+### 🚀 Features
+- opt-in to fail frontend requests when context enrichment fails (#2093) (by @HenrikBacher) - #2093
+
+### 🐛 Bug Fixes
+- bound token cache growth driven by unauthenticated input (#2081) (by @chriswk) - #2081
+- token redaction for v2 (#2086) (by @gastonfournier) - #2086
+- resolve license enum state correctly (#2106) (by @sighphyre) - #2106
+
 ## [unleash-edge-v20.6.5] - 2026-11-17
 
 ## [unleash-edge-v20.6.4] - 2026-11-04
