@@ -151,7 +151,7 @@ unleash-edge-streaming = { path = "./crates/enterprise/unleash-edge-streaming" }
 unleash-edge-tracing = { path = "./crates/enterprise/unleash-edge-tracing" }
 unleash-edge-types = { path = "./crates/oss/unleash-edge-types" }
 unleash-types = { version = "0.16.4", features = ["hashes", "openapi"] }
-unleash-yggdrasil = { version = "0.21.7" }
+unleash-yggdrasil = { version = "0.22.0" }
 url = { version = "2.5.9" }
 utoipa = { version = "6.0.0", features = ["chrono", "axum_extras"] }
 utoipauto = { version = "0.3.1" }
