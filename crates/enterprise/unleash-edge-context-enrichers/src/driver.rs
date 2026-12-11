@@ -38,7 +38,7 @@ pub(crate) async fn driver_loop(
                         // Our queue is backed up. Badly. And trying to add a job to the queue is
                         // exceeding out timeout. Soooo... no point in sending then because we no longer care
                         if deadline <= Instant::now() {
-                            let _ = respond_to.send(Err(EnricherError::IOError(
+                            let _ = respond_to.send(Err(EnricherError::Timeout(
                                 "Worker response timed out".to_string(),
                             )));
                             continue;
@@ -130,7 +130,7 @@ fn expire_pending_responses(pending_responses: &mut HashMap<u64, PendingResponse
 
     for id in expired_ids {
         if let Some(pending_response) = pending_responses.remove(&id) {
-            let _ = pending_response.respond_to.send(Err(EnricherError::IOError(
+            let _ = pending_response.respond_to.send(Err(EnricherError::Timeout(
                 "Worker response timed out".to_string(),
             )));
         }
@@ -265,7 +265,7 @@ mod tests {
             .expect_err("scheduled request should time out");
 
         match error {
-            EnricherError::IOError(message) => assert_eq!(message, "Worker response timed out"),
+            EnricherError::Timeout(message) => assert_eq!(message, "Worker response timed out"),
             other => panic!("unexpected error: {other:?}"),
         }
 
@@ -498,7 +498,7 @@ mod tests {
             .expect("scheduled response channel closed")
             .expect_err("scheduled request should time out");
         match error {
-            EnricherError::IOError(message) => assert_eq!(message, "Worker response timed out"),
+            EnricherError::Timeout(message) => assert_eq!(message, "Worker response timed out"),
             other => panic!("unexpected error: {other:?}"),
         }
 

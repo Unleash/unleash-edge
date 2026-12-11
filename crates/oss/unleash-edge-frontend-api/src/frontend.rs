@@ -29,11 +29,11 @@ const CONTEXT_ENRICHER_TIMEOUT: Duration = Duration::from_millis(250);
     get,
     path = "/frontend/all",
     context_path = "/api",
-    summary = "Get all feature flags (evaluated)",
-    description = "Returns every feature flag the provided frontend token has access to, evaluated against the given context. Includes flags that evaluate to disabled. The context is provided as query parameters, such as `userId`, `sessionId`, and `properties`.",
+    summary = "Get all evaluated feature flags",
+    description = "Returns all feature flags that the frontend token can access, evaluated against the given context, including flags that evaluate to disabled. Provide the context as query parameters. This endpoint is unavailable when Edge runs with `--disable-all-endpoint`.",
     responses(
-(status = 200, description = "Return all known feature toggles for this token in evaluated (true|false) state", body = FrontendResult),
-(status = 403, description = "Was not allowed to access features")
+(status = 200, description = "All feature flags available to the token, evaluated for the given context", body = FrontendResult),
+(status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint")
     ),
     params(Context),
     security(
@@ -48,9 +48,7 @@ pub async fn frontend_get_all_features(
     headers: HeaderMap,
     QsQueryCfg(context): QsQueryCfg<Context>,
 ) -> EdgeJsonResult<FrontendResult> {
-    let context = try_enrich(&app_state, &context, &headers)
-        .await
-        .unwrap_or(context);
+    let context = try_enrich(&app_state, context, &headers).await?;
     all_features(app_state, edge_token, &context, client_ip)
 }
 
@@ -58,11 +56,11 @@ pub async fn frontend_get_all_features(
     post,
     path = "/frontend/all",
     context_path = "/api",
-    summary = "Get all feature flags (evaluated, POST)",
-    description = "Returns every feature flag the provided frontend token has access to, evaluated against the given context. Includes flags that evaluate to disabled. The context is provided in the request body.",
+    summary = "Get all evaluated feature flags using POST",
+    description = "Returns all feature flags that the frontend token can access, evaluated against the given context, including flags that evaluate to disabled. Provide the context in the request body. This endpoint is unavailable when Edge runs with `--disable-all-endpoint`.",
     responses(
-        (status = 200, description = "Return all known feature toggles for this token in evaluated (true|false) state", body = FrontendResult),
-        (status = 403, description = "Was not allowed to access features")
+        (status = 200, description = "All feature flags available to the token, evaluated for the given context", body = FrontendResult),
+        (status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint")
     ),
     request_body = Context,
     security(
@@ -77,9 +75,7 @@ pub async fn frontend_post_all_features(
     headers: HeaderMap,
     Json(context): Json<Context>,
 ) -> EdgeJsonResult<FrontendResult> {
-    let context = try_enrich(&app_state, &context, &headers)
-        .await
-        .unwrap_or(context);
+    let context = try_enrich(&app_state, context, &headers).await?;
     all_features(app_state, edge_token, &context, client_ip)
 }
 
@@ -88,10 +84,10 @@ pub async fn frontend_post_all_features(
     path = "/frontend",
     context_path = "/api",
     summary = "Get enabled feature flags",
-    description = "Returns only the feature flags that evaluate to enabled for the given context, along with their variant and impression data settings. Intended for client-side (frontend) SDKs. The context is provided as query parameters, such as `userId`, `sessionId`, and `properties`.",
+    description = "Returns the feature flags that evaluate to enabled for the given context, with each flag's variant and impression data setting. Provide the context as query parameters, such as `userId` and `sessionId`. For custom context fields, use `properties[<name>]=<value>`.",
     responses(
-        (status = 200, description = "Return enabled feature toggles for this token in evaluated state", body = FrontendResult),
-        (status = 403, description = "Was not allowed to access features")
+        (status = 200, description = "The feature flags that evaluate to enabled for the given context", body = FrontendResult),
+        (status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint")
     ),
     params(Context),
     security(
@@ -106,9 +102,7 @@ pub async fn frontend_get_enabled_features(
     headers: HeaderMap,
     QsQueryCfg(context): QsQueryCfg<Context>,
 ) -> EdgeJsonResult<FrontendResult> {
-    let context = try_enrich(&app_state, &context, &headers)
-        .await
-        .unwrap_or(context);
+    let context = try_enrich(&app_state, context, &headers).await?;
 
     enabled_features(app_state, edge_token, &context, client_ip)
 }
@@ -117,11 +111,11 @@ pub async fn frontend_get_enabled_features(
     post,
     path = "/frontend",
     context_path = "/api",
-    summary = "Get enabled feature flags (POST)",
-    description = "Returns only the feature flags that evaluate to enabled for the given context, along with their variant and impression data settings. Intended for client-side (frontend) SDKs. The context is provided in the request body.",
+    summary = "Get enabled feature flags using POST",
+    description = "Returns the feature flags that evaluate to enabled for the given context, with each flag's variant and impression data setting. Provide the context in the request body.",
     responses(
-        (status = 200, description = "Return enabled feature toggles for this token in evaluated state", body = FrontendResult),
-        (status = 403, description = "Was not allowed to access features")
+        (status = 200, description = "The feature flags that evaluate to enabled for the given context", body = FrontendResult),
+        (status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint")
     ),
     request_body = Context,
     security(
@@ -136,9 +130,7 @@ pub async fn frontend_post_enabled_features(
     headers: HeaderMap,
     Json(context): Json<Context>,
 ) -> EdgeJsonResult<FrontendResult> {
-    let context = try_enrich(&app_state, &context, &headers)
-        .await
-        .unwrap_or(context);
+    let context = try_enrich(&app_state, context, &headers).await?;
     enabled_features(app_state, edge_token, &context, client_ip)
 }
 
@@ -146,11 +138,11 @@ pub async fn frontend_post_enabled_features(
     post,
     path = "/frontend/client/metrics",
     context_path = "/api",
-    summary = "Register frontend client usage metrics",
-    description = "Accepts usage metrics from a client-side (frontend) SDK: how many times each flag was evaluated to enabled and disabled in a time window, and how many times each variant was returned. Edge collects these metrics and forwards them to the upstream Unleash instance.",
+    summary = "Register frontend usage metrics",
+    description = "Accepts usage metrics from a frontend SDK. The metrics record how many times each flag evaluated to enabled and disabled in a time window, and how many times each variant was returned. Edge forwards the metrics to the upstream Unleash instance.",
     responses(
-        (status = 202, description = "Accepted frontend client metrics"),
-        (status = 403, description = "Was not allowed to post metrics")
+        (status = 202, description = "The metrics were accepted"),
+        (status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint")
     ),
     request_body = ClientMetrics,
     security(
@@ -178,11 +170,11 @@ pub async fn frontend_post_metrics(
     post,
     path = "/frontend/client/register",
     context_path = "/api",
-    summary = "Register a frontend client SDK",
-    description = "Registers a client-side (frontend) SDK instance (application name, instance ID, SDK version, and so on) so it appears in the upstream Unleash instance's application overview. Edge collects the registration and forwards it upstream.",
+    summary = "Register a frontend SDK",
+    description = "Registers a frontend SDK instance with its application name, instance ID, and SDK version. Edge forwards the registration to the upstream Unleash instance, where it appears in the application overview.",
     responses(
-        (status = 202, description = "Accepted frontend client application registration"),
-        (status = 403, description = "Was not allowed to register client application")
+        (status = 202, description = "The registration was accepted"),
+        (status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint")
     ),
     request_body = ClientApplication,
     security(
@@ -212,15 +204,15 @@ pub async fn frontend_register_client(
     path = "/frontend/features/{feature_name}",
     context_path = "/api",
     summary = "Get a single evaluated feature flag",
-    description = "Returns the evaluated state of a single feature flag, looked up by name, for the given context. The context is provided as query parameters. Returns a 404 if the flag does not exist or is not available to the token.",
+    description = "Returns the evaluated state of a single feature flag by name for the given context. Provide the context as query parameters. Returns `404` if the flag doesn't exist or the token can't access it.",
     params(
-        ("feature_name" = String, Path, description = "The name of the feature"),
+        ("feature_name" = String, Path, description = "The name of the feature flag"),
         Context
     ),
     responses(
-        (status = 200, description = "Return evaluated state for a single feature", body = EvaluatedToggle),
-        (status = 403, description = "Was not allowed to access features"),
-        (status = 404, description = "The feature was not found")
+        (status = 200, description = "The evaluated state of the feature flag", body = EvaluatedToggle),
+        (status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint"),
+        (status = 404, description = "The feature flag was not found")
     ),
     security(
         ("Authorization" = [])
@@ -235,9 +227,7 @@ pub async fn frontend_get_feature(
     ClientIp(client_ip): ClientIp,
     headers: HeaderMap,
 ) -> EdgeJsonResult<EvaluatedToggle> {
-    let context = try_enrich(&app_state, &context, &headers)
-        .await
-        .unwrap_or(context);
+    let context = try_enrich(&app_state, context, &headers).await?;
     evaluate_feature(
         &app_state.token_cache,
         &app_state.engine_cache,
@@ -253,15 +243,15 @@ pub async fn frontend_get_feature(
     post,
     path = "/frontend/features/{feature_name}",
     context_path = "/api",
-    summary = "Get a single evaluated feature flag (POST)",
-    description = "Returns the evaluated state of a single feature flag, looked up by name, for the given context. The context is provided in the request body. Returns a 404 if the flag does not exist or is not available to the token.",
+    summary = "Get a single evaluated feature flag using POST",
+    description = "Returns the evaluated state of a single feature flag by name for the given context. Provide the context in the request body. Returns `404` if the flag doesn't exist or the token can't access it.",
     params(
-        ("feature_name" = String, Path, description = "The name of the feature")
+        ("feature_name" = String, Path, description = "The name of the feature flag")
     ),
     responses(
-        (status = 200, description = "Return evaluated state for a single feature", body = EvaluatedToggle),
-        (status = 403, description = "Was not allowed to access features"),
-        (status = 404, description = "The feature was not found")
+        (status = 200, description = "The evaluated state of the feature flag", body = EvaluatedToggle),
+        (status = 403, description = "The token is missing, invalid, or not allowed to access this endpoint"),
+        (status = 404, description = "The feature flag was not found")
     ),
     request_body = Context,
     security(
@@ -277,9 +267,7 @@ pub async fn frontend_post_feature(
     headers: HeaderMap,
     Json(context): Json<Context>,
 ) -> EdgeJsonResult<EvaluatedToggle> {
-    let context = try_enrich(&app_state, &context, &headers)
-        .await
-        .unwrap_or(context);
+    let context = try_enrich(&app_state, context, &headers).await?;
     evaluate_feature(
         &app_state.token_cache,
         &app_state.engine_cache,
@@ -293,13 +281,15 @@ pub async fn frontend_post_feature(
 
 async fn try_enrich(
     app_state: &FrontendState,
-    context: &Context,
+    context: Context,
     headers: &HeaderMap,
-) -> Option<Context> {
-    app_state
+) -> EdgeResult<Context> {
+    Ok(app_state
         .context_enricher
-        .try_enrich(context, headers, CONTEXT_ENRICHER_TIMEOUT)
+        .try_enrich(&context, headers, CONTEXT_ENRICHER_TIMEOUT)
         .await
+        .map_err(EdgeError::ContextEnrichmentFailed)?
+        .unwrap_or(context))
 }
 
 #[instrument(skip(token_cache, engine_cache, edge_token, feature_name, incoming_context))]
@@ -1174,13 +1164,75 @@ mod tests {
         }
 
         async fn context_enricher_for(source: &str) -> ContextEnricher {
+            context_enricher_with(source, false).await
+        }
+
+        async fn context_enricher_with(source: &str, fail_on_error: bool) -> ContextEnricher {
             let script = write_temp_enricher(source);
             ContextEnricher::start(
                 NonZeroU32::new(1).expect("worker count should be non-zero"),
                 script.to_path_buf(),
+                fail_on_error,
             )
             .await
             .expect("failed to start context enricher")
+        }
+
+        async fn status_with_fail_on_error(source: &str) -> StatusCode {
+            let token_cache = Arc::new(TokenCache::new());
+            let mut frontend_token = EdgeToken::from_str("*:development.abc123")
+                .expect("Failed to parse frontend token");
+            frontend_token.token_type = Some(TokenType::Frontend);
+            frontend_token.status = TokenValidationStatus::Validated;
+            let engine_state = EngineState::default();
+            engine_state.take_state(UpdateMessage::FullResponse(
+                client_features_with_constraint_requiring_user_id_of_seven(),
+            ));
+            let engine_cache = Arc::new(EngineCache::new());
+            engine_cache.insert(cache_key(&frontend_token), engine_state);
+            let mut test_state = TestState::from_caches(token_cache, engine_cache);
+            test_state.frontend.context_enricher = context_enricher_with(source, true).await;
+            let server = frontend_test_server(test_state, true);
+
+            server
+                .get("/frontend?userId=7")
+                .add_header("Authorization", frontend_token.token)
+                .await
+                .status_code()
+        }
+
+        #[tokio::test]
+        async fn enrichment_error_fails_request_with_500_when_fail_on_error_is_set() {
+            if !node_is_available() {
+                return;
+            }
+
+            let status = status_with_fail_on_error(
+                r#"
+                module.exports = async () => {
+                    throw new Error("enrichment failed");
+                };
+                "#,
+            )
+            .await;
+
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        }
+
+        #[tokio::test]
+        async fn enrichment_timeout_fails_request_with_504_when_fail_on_error_is_set() {
+            if !node_is_available() {
+                return;
+            }
+
+            let status = status_with_fail_on_error(
+                r#"
+                module.exports = () => new Promise(() => {});
+                "#,
+            )
+            .await;
+
+            assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
         }
 
         #[tokio::test]

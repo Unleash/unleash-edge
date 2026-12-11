@@ -1,4 +1,9 @@
 
+## [unleash-edge-v20.7.0] - 2026-12-03
+
+### 🐛 Bug Fixes
+- bound Prometheus label cardinality driven by request input (#2082) (by @chriswk) - #2082
+
 ## [unleash-edge-v20.6.5] - 2026-11-17
 
 ## [unleash-edge-v20.6.4] - 2026-11-04

@@ -4,7 +4,7 @@ resolver = "3"
 members = ["crates/oss/*", "crates/enterprise/*"]
 
 [workspace.package]
-version = "20.6.5"
+version = "20.7.0"
 authors = [
     "Unleash developers <team@getunleash.io>",
     "Christopher Kolstad <chriswk@getunleash.io>",
@@ -132,6 +132,7 @@ unleash-edge-auth = { path = "./crates/oss/unleash-edge-auth" }
 unleash-edge-backstage = { path = "./crates/oss/unleash-edge-backstage" }
 unleash-edge-cli = { path = "./crates/oss/unleash-edge-cli" }
 unleash-edge-client-api = { path = "./crates/oss/unleash-edge-client-api" }
+unleash-edge-consumption = { path = "./crates/oss/unleash-edge-consumption" }
 unleash-edge-context-enrichers = { path = "./crates/enterprise/unleash-edge-context-enrichers" }
 unleash-edge-delta = { path = "./crates/enterprise/unleash-edge-delta" }
 unleash-edge-edge-api = { path = "./crates/oss/unleash-edge-edge-api" }
@@ -150,7 +151,7 @@ unleash-edge-streaming = { path = "./crates/enterprise/unleash-edge-streaming" }
 unleash-edge-tracing = { path = "./crates/enterprise/unleash-edge-tracing" }
 unleash-edge-types = { path = "./crates/oss/unleash-edge-types" }
 unleash-types = { version = "0.16.4", features = ["hashes", "openapi"] }
-unleash-yggdrasil = { version = "0.21.7" }
+unleash-yggdrasil = { version = "0.22.0" }
 url = { version = "2.5.9" }
 utoipa = { version = "6.0.0", features = ["chrono", "axum_extras"] }
 utoipauto = { version = "0.3.1" }

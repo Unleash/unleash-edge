@@ -45,9 +45,9 @@ dependencies = [
 
 [[package]]
 name = "ahash"
-version = "0.8.15"
+version = "0.8.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
+checksum = "df3ca8d1551af9c10613a1d38022524dc2ea76206f87b36e9d273bbe8e3e8d05"
 dependencies = [
  "cfg-if",
  "getrandom 0.3.4",
@@ -1293,9 +1293,9 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
 name = "cms"
-version = "0.3.0-pre.1"
+version = "0.3.0-rc.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "758d5272932ff167e96ec9641a04d96ab1901cccc5ea9f47c15b4cbaa6f9ea53"
+checksum = "d089eddc8a5c984d82fcf1427367a6fa0d019d5af04b6e3197e86c8989533b8d"
 dependencies = [
  "const-oid",
  "der",
@@ -1978,7 +1978,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2439,9 +2439,9 @@ dependencies = [
 
 [[package]]
 name = "http"
-version = "1.5.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "918d3568bebf352712bc2ef3d46a8bcf1a75b373be6539de198e9105cbbf9ce0"
+checksum = "a07dc2d082802d1782faa5b3c8ac252f3a4fc89f51e76c3f37dc2d1a5b857c05"
 dependencies = [
  "bytes",
  "itoa",
@@ -2495,9 +2495,9 @@ dependencies = [
 
 [[package]]
 name = "hyper"
-version = "1.13.0"
+version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "229c6ff5584df4c6becbfe00567128bac768c8cd32ebc8a8366bd81ed072e8f3"
+checksum = "0b4103e2402359816f712c8d94e2258d6a1af36030e67bdec27448b22526eb0c"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -2796,9 +2796,9 @@ dependencies = [
 
 [[package]]
 name = "ipnet"
-version = "2.12.2"
+version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
+checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
 name = "ipnetwork"
@@ -3478,9 +3478,9 @@ checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
 name = "p12-keystore"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c2ed4fa0ec7ec58b657d4184680c57da9e203e97771d29a566028869a5193e0"
+checksum = "eea566db3bb59e13f5476a86f540a1538b11311f644014e6a3d96307420c9bc4"
 dependencies = [
  "cbc",
  "cms",
@@ -3663,9 +3663,9 @@ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 
 [[package]]
 name = "pkcs12"
-version = "0.2.0-pre.0"
+version = "0.2.0-rc.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8059bd79345d1d1c125656025814704bab5cdd204b1cefd5fab59b0fdd7476d2"
+checksum = "9fd993500a1de8a428a2e6cc9a2ec942c99a801a88d58a24fb986c5ad3b767ca"
 dependencies = [
  "cms",
  "const-oid",
@@ -3688,6 +3688,7 @@ dependencies = [
  "der",
  "pbkdf2",
  "scrypt",
+ "sha1 0.11.0",
  "sha2",
  "spki",
 ]
@@ -4037,7 +4038,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4136,9 +4137,9 @@ dependencies = [
 
 [[package]]
 name = "redis"
-version = "1.8.3"
+version = "1.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c85db9332bbc47e826283f0a6058d747c478ed2278976279cefd22154d541b98"
+checksum = "ece4ecb6aedca8e106b6c9adde031be35d31e0e8573cc90c4370e4709a2e715f"
 dependencies = [
  "arcstr",
  "async-lock",
@@ -4358,7 +4359,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4371,14 +4372,14 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
 name = "rustls"
-version = "0.23.46"
+version = "0.23.48"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
+checksum = "86c8de8f13bac4bb046743409c751e2343621c0293a805c143ede57c5c95c3f8"
 dependencies = [
  "aws-lc-rs",
  "log",
@@ -4439,7 +4440,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4629,9 +4630,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -4760,9 +4761,9 @@ checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
 
 [[package]]
 name = "sha2"
-version = "0.11.1"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -5026,7 +5027,7 @@ dependencies = [
  "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.5",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5642,7 +5643,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "ahash",
  "anyhow",
@@ -5709,7 +5710,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-appstate"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "axum",
  "dashmap",
@@ -5733,7 +5734,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-auth"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "axum",
  "axum-test",
@@ -5755,7 +5756,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-backstage"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "axum",
  "dashmap",
@@ -5778,7 +5779,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-cli"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -5799,7 +5800,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-client-api"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "axum",
  "axum-test",
@@ -5831,8 +5832,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "unleash-edge-consumption"
+version = "20.7.0"
+
+[[package]]
 name = "unleash-edge-context-enrichers"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "http",
  "prometheus",
@@ -5847,7 +5852,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-delta"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "ahash",
  "dashmap",
@@ -5861,7 +5866,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-edge-api"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "axum",
  "tokio",
@@ -5874,7 +5879,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-enterprise"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "tokio",
  "tracing",
@@ -5886,7 +5891,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-enterprise-api"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "axum",
  "axum-test",
@@ -5907,7 +5912,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-enterprise-integration-tests"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "ahash",
  "async-trait",
@@ -5948,7 +5953,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-feature-cache"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "dashmap",
  "tokio",
@@ -5958,7 +5963,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-feature-filters"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "dashmap",
  "tracing",
@@ -5970,7 +5975,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-feature-refresh"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -6009,7 +6014,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-frontend-api"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "axum",
  "axum-test",
@@ -6037,7 +6042,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-http-client"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "ahash",
  "axum",
@@ -6070,7 +6075,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-integration-tests"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "axum",
  "axum-test",
@@ -6115,7 +6120,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-metrics"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "axum",
  "axum-test",
@@ -6146,7 +6151,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-offline"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "axum",
  "axum-test",
@@ -6169,7 +6174,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-persistence"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "ahash",
  "async-trait",
@@ -6196,7 +6201,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-request-logger"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "axum",
  "http",
@@ -6205,7 +6210,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-streaming"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -6234,7 +6239,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-tracing"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -6251,7 +6256,7 @@ dependencies = [
 
 [[package]]
 name = "unleash-edge-types"
-version = "20.6.5"
+version = "20.7.0"
 dependencies = [
  "ahash",
  "axum",
@@ -6294,9 +6299,9 @@ dependencies = [
 
 [[package]]
 name = "unleash-yggdrasil"
-version = "0.21.7"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57ed9c1a7c50cbef7ae8e9b502a6589cb7703ffb3d836b449cfb49485143ec30"
+checksum = "4b065f4e955f788035b2c4532662ac28b27b34a60e9e0faac9f638c4b6d48e14"
 dependencies = [
  "ahash",
  "arc-swap",
@@ -6633,7 +6638,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6717,15 +6722,6 @@ name = "windows-sys"
 version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
-dependencies = [
- "windows-targets",
-]
-
-[[package]]
-name = "windows-sys"
-version = "0.59.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
 dependencies = [
  "windows-targets",
 ]
