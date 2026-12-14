@@ -110,22 +110,32 @@ struct TokenKey(String);
 #[derive(Default)]
 #[cfg_attr(not(test), expect(dead_code))]
 struct OpenWindow {
-    counts: DashMap<(TokenKey, BillableRequest), AtomicU64>,
+    counts: DashMap<TokenKey, RequestCounts>,
 }
+
+type RequestCounts = DashMap<BillableRequest, AtomicU64>;
 
 impl OpenWindow {
     #[cfg_attr(not(test), expect(dead_code))]
     fn count(&self, token: &TokenKey, request: BillableRequest) {
-        let key = (token.clone(), request);
-        match self.counts.get(&key) {
-            Some(counter) => counter.fetch_add(1, Ordering::Relaxed),
-            None => self
-                .counts
-                .entry(key)
-                .or_default()
-                .fetch_add(1, Ordering::Relaxed),
-        };
+        match self.counts.get(token) {
+            Some(requests) => count_request(&requests, request),
+            None => count_request(
+                &self.counts.entry(token.clone()).or_default().downgrade(),
+                request,
+            ),
+        }
     }
+}
+
+fn count_request(requests: &RequestCounts, request: BillableRequest) {
+    match requests.get(&request) {
+        Some(counter) => counter.fetch_add(1, Ordering::Relaxed),
+        None => requests
+            .entry(request)
+            .or_default()
+            .fetch_add(1, Ordering::Relaxed),
+    };
 }
 
 fn polling_interval_from_headers(headers: &HeaderMap) -> Option<u64> {
@@ -370,8 +380,13 @@ mod tests {
     fn counted(window: &OpenWindow, token: &TokenKey, request: BillableRequest) -> u64 {
         window
             .counts
-            .get(&(token.clone(), request))
-            .map_or(0, |count| count.load(Ordering::Relaxed))
+            .get(token)
+            .and_then(|requests| {
+                requests
+                    .get(&request)
+                    .map(|count| count.load(Ordering::Relaxed))
+            })
+            .unwrap_or(0)
     }
 
     #[test]
@@ -412,7 +427,7 @@ mod tests {
         let request = BillableRequest::Frontend;
         window.count(&token, request);
 
-        let reader = window.counts.get(&(token.clone(), request));
+        let reader = window.counts.get(&token);
         let (done, finished) = std::sync::mpsc::channel();
 
         std::thread::scope(|scope| {
