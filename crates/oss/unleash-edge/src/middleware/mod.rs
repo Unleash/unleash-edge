@@ -4,4 +4,5 @@ pub mod consumption;
 pub mod deny_list;
 pub mod etag;
 pub mod trim_multiple_and_trailing_slashes;
+pub mod usage;
 pub mod validate_token;
