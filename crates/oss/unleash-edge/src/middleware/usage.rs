@@ -3,6 +3,48 @@ use axum::middleware::Next;
 use axum::response::Response;
 use http::StatusCode;
 
+const DEFAULT_FEATURES_INTERVAL_MS: u64 = 15_000;
+const FEATURES_BUCKET_SIZE_MS: u64 = 5_000;
+const DEFAULT_METRICS_INTERVAL_MS: u64 = 60_000;
+const METRICS_BUCKET_SIZE_MS: u64 = 60_000;
+const LONGEST_BUCKET_START_MS: u64 = 3_600_000;
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub struct IntervalBucket(u64);
+
+impl IntervalBucket {
+    fn for_features(interval_ms: Option<u64>) -> Self {
+        match interval_ms {
+            None | Some(0..=DEFAULT_FEATURES_INTERVAL_MS) => IntervalBucket(0),
+            Some(interval) if interval > LONGEST_BUCKET_START_MS => {
+                IntervalBucket(LONGEST_BUCKET_START_MS)
+            }
+            Some(interval) => IntervalBucket(
+                DEFAULT_FEATURES_INTERVAL_MS
+                    + (interval - DEFAULT_FEATURES_INTERVAL_MS) / FEATURES_BUCKET_SIZE_MS
+                        * FEATURES_BUCKET_SIZE_MS,
+            ),
+        }
+    }
+
+    fn for_metrics(interval_ms: Option<u64>) -> Self {
+        match interval_ms {
+            None | Some(0..=DEFAULT_METRICS_INTERVAL_MS) => IntervalBucket(0),
+            Some(interval) if interval > LONGEST_BUCKET_START_MS => {
+                IntervalBucket(LONGEST_BUCKET_START_MS)
+            }
+            Some(interval) => {
+                IntervalBucket(interval / METRICS_BUCKET_SIZE_MS * METRICS_BUCKET_SIZE_MS)
+            }
+        }
+    }
+
+    #[cfg_attr(not(test), expect(dead_code))]
+    fn start_ms(&self) -> u64 {
+        self.0
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum RequestBilling {
     Billable(BillableRequest),
@@ -11,15 +53,15 @@ pub enum RequestBilling {
 
 #[derive(Debug, PartialEq)]
 pub enum BillableRequest {
-    Features,
-    Metrics,
+    Features(IntervalBucket),
+    Metrics(IntervalBucket),
     Frontend,
     StreamingConnection,
 }
 
 impl RequestBilling {
-    pub fn classify(path: &str, status: StatusCode) -> Self {
-        match BillableRequest::for_path(path) {
+    pub fn classify(path: &str, interval_ms: Option<u64>, status: StatusCode) -> Self {
+        match BillableRequest::for_path(path, interval_ms) {
             Some(request) if request.bills_with(status) => RequestBilling::Billable(request),
             _ => RequestBilling::NonBillable,
         }
@@ -27,7 +69,7 @@ impl RequestBilling {
 }
 
 impl BillableRequest {
-    fn for_path(path: &str) -> Option<Self> {
+    fn for_path(path: &str, interval_ms: Option<u64>) -> Option<Self> {
         let path = path
             .strip_prefix("/api")
             .filter(|rest| rest.starts_with('/'))
@@ -35,10 +77,12 @@ impl BillableRequest {
         let mut segments = path.split('/').skip(1);
 
         match (segments.next(), segments.next(), segments.next()) {
-            (Some("client"), Some("features"), _) | (Some("client"), Some("delta"), None) => {
-                Some(BillableRequest::Features)
-            }
-            (Some("client"), Some("metrics"), None) => Some(BillableRequest::Metrics),
+            (Some("client"), Some("features"), _) | (Some("client"), Some("delta"), None) => Some(
+                BillableRequest::Features(IntervalBucket::for_features(interval_ms)),
+            ),
+            (Some("client"), Some("metrics"), None) => Some(BillableRequest::Metrics(
+                IntervalBucket::for_metrics(interval_ms),
+            )),
             (Some("client"), Some("streaming"), None) => Some(BillableRequest::StreamingConnection),
             (Some("frontend" | "proxy"), _, _) => Some(BillableRequest::Frontend),
             _ => None,
@@ -47,10 +91,12 @@ impl BillableRequest {
 
     fn bills_with(&self, status: StatusCode) -> bool {
         match self {
-            BillableRequest::Features | BillableRequest::Frontend => {
+            BillableRequest::Features(_) | BillableRequest::Frontend => {
                 status.is_success() || status == StatusCode::NOT_MODIFIED
             }
-            BillableRequest::Metrics | BillableRequest::StreamingConnection => status.is_success(),
+            BillableRequest::Metrics(_) | BillableRequest::StreamingConnection => {
+                status.is_success()
+            }
         }
     }
 }
@@ -69,6 +115,59 @@ mod tests {
     use axum::routing::get;
     use axum_test::TestServer;
     use test_case::test_case;
+    use unleash_edge_types::metrics::instance_data::EdgeInstanceData;
+
+    #[test_case(None, 0)]
+    #[test_case(Some(0), 0)]
+    #[test_case(Some(14_999), 0)]
+    #[test_case(Some(15_000), 0)]
+    #[test_case(Some(15_001), 15_000)]
+    #[test_case(Some(19_999), 15_000)]
+    #[test_case(Some(20_000), 20_000)]
+    #[test_case(Some(3_600_000), 3_600_000)]
+    #[test_case(Some(3_600_001), 3_600_000)]
+    #[test_case(Some(7_200_000), 3_600_000)]
+    fn features_bucket_starts(interval_ms: Option<u64>, expected_start_ms: u64) {
+        assert_eq!(
+            IntervalBucket::for_features(interval_ms).start_ms(),
+            expected_start_ms
+        );
+    }
+
+    #[test_case(None, 0)]
+    #[test_case(Some(0), 0)]
+    #[test_case(Some(59_999), 0)]
+    #[test_case(Some(60_000), 0)]
+    #[test_case(Some(60_001), 60_000)]
+    #[test_case(Some(119_999), 60_000)]
+    #[test_case(Some(120_000), 120_000)]
+    #[test_case(Some(3_600_000), 3_600_000)]
+    #[test_case(Some(3_600_001), 3_600_000)]
+    #[test_case(Some(7_200_000), 3_600_000)]
+    fn metrics_bucket_starts(interval_ms: Option<u64>, expected_start_ms: u64) {
+        assert_eq!(
+            IntervalBucket::for_metrics(interval_ms).start_ms(),
+            expected_start_ms
+        );
+    }
+
+    #[test]
+    fn bucket_starts_match_the_existing_consumption_buckets() {
+        let intervals = std::iter::once(None).chain((0..=7_300_000).step_by(997).map(Some));
+
+        for interval_ms in intervals {
+            assert_eq!(
+                IntervalBucket::for_features(interval_ms).start_ms(),
+                EdgeInstanceData::get_interval_bucket("/api/client/features", interval_ms).start,
+                "features bucket for {interval_ms:?}"
+            );
+            assert_eq!(
+                IntervalBucket::for_metrics(interval_ms).start_ms(),
+                EdgeInstanceData::get_interval_bucket("/api/client/metrics", interval_ms).start,
+                "metrics bucket for {interval_ms:?}"
+            );
+        }
+    }
 
     #[test_case("/api/client/features", StatusCode::OK)]
     #[test_case("/client/features", StatusCode::OK)]
@@ -82,8 +181,10 @@ mod tests {
     #[test_case("/client/delta", StatusCode::NOT_MODIFIED)]
     fn features_requests_are_billable(path: &str, status: StatusCode) {
         assert_eq!(
-            RequestBilling::classify(path, status),
-            RequestBilling::Billable(BillableRequest::Features)
+            RequestBilling::classify(path, None, status),
+            RequestBilling::Billable(BillableRequest::Features(IntervalBucket::for_features(
+                None
+            )))
         );
     }
 
@@ -93,8 +194,8 @@ mod tests {
     #[test_case("/client/metrics", StatusCode::ACCEPTED)]
     fn metrics_requests_are_billable(path: &str, status: StatusCode) {
         assert_eq!(
-            RequestBilling::classify(path, status),
-            RequestBilling::Billable(BillableRequest::Metrics)
+            RequestBilling::classify(path, None, status),
+            RequestBilling::Billable(BillableRequest::Metrics(IntervalBucket::for_metrics(None)))
         );
     }
 
@@ -114,7 +215,7 @@ mod tests {
     #[test_case("/proxy/all/client/metrics", StatusCode::NOT_MODIFIED)]
     fn frontend_requests_are_billable(path: &str, status: StatusCode) {
         assert_eq!(
-            RequestBilling::classify(path, status),
+            RequestBilling::classify(path, None, status),
             RequestBilling::Billable(BillableRequest::Frontend)
         );
     }
@@ -123,9 +224,43 @@ mod tests {
     #[test_case("/client/streaming", StatusCode::OK)]
     fn streaming_connections_are_billable(path: &str, status: StatusCode) {
         assert_eq!(
-            RequestBilling::classify(path, status),
+            RequestBilling::classify(path, None, status),
             RequestBilling::Billable(BillableRequest::StreamingConnection)
         );
+    }
+
+    #[test_case("/api/client/features", Some(70_000), 70_000)]
+    #[test_case("/client/features", Some(70_000), 70_000)]
+    #[test_case("/api/client/delta", Some(3_600_001), 3_600_000)]
+    #[test_case("/client/delta", Some(3_600_001), 3_600_000)]
+    fn features_requests_carry_a_features_bucket(
+        path: &str,
+        interval_ms: Option<u64>,
+        expected_start_ms: u64,
+    ) {
+        let RequestBilling::Billable(BillableRequest::Features(bucket)) =
+            RequestBilling::classify(path, interval_ms, StatusCode::OK)
+        else {
+            panic!("expected a billable features request for {path}");
+        };
+        assert_eq!(bucket.start_ms(), expected_start_ms);
+    }
+
+    #[test_case("/api/client/metrics", Some(70_000), 60_000)]
+    #[test_case("/client/metrics", Some(70_000), 60_000)]
+    #[test_case("/api/client/metrics", Some(3_600_001), 3_600_000)]
+    #[test_case("/client/metrics", Some(3_600_001), 3_600_000)]
+    fn metrics_requests_carry_a_metrics_bucket(
+        path: &str,
+        interval_ms: Option<u64>,
+        expected_start_ms: u64,
+    ) {
+        let RequestBilling::Billable(BillableRequest::Metrics(bucket)) =
+            RequestBilling::classify(path, interval_ms, StatusCode::OK)
+        else {
+            panic!("expected a billable metrics request for {path}");
+        };
+        assert_eq!(bucket.start_ms(), expected_start_ms);
     }
 
     #[test_case("/api/client/metrics/bulk", StatusCode::ACCEPTED)]
@@ -144,7 +279,7 @@ mod tests {
     #[test_case("/client/featuresish", StatusCode::OK)]
     fn requests_to_unmetered_paths_are_not_billable(path: &str, status: StatusCode) {
         assert_eq!(
-            RequestBilling::classify(path, status),
+            RequestBilling::classify(path, None, status),
             RequestBilling::NonBillable
         );
     }
@@ -169,7 +304,7 @@ mod tests {
     #[test_case("/client/streaming", StatusCode::FORBIDDEN)]
     fn requests_with_a_failing_status_are_not_billable(path: &str, status: StatusCode) {
         assert_eq!(
-            RequestBilling::classify(path, status),
+            RequestBilling::classify(path, None, status),
             RequestBilling::NonBillable
         );
     }
