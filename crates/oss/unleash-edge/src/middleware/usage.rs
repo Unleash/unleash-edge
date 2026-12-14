@@ -1,7 +1,8 @@
 use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::Response;
-use http::StatusCode;
+use http::{HeaderMap, StatusCode};
+use unleash_edge_types::headers::UNLEASH_INTERVAL;
 
 const DEFAULT_FEATURES_INTERVAL_MS: u64 = 15_000;
 const FEATURES_BUCKET_SIZE_MS: u64 = 5_000;
@@ -101,8 +102,21 @@ impl BillableRequest {
     }
 }
 
+fn polling_interval_from_headers(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get(UNLEASH_INTERVAL)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+}
+
 pub async fn count_billable_requests(req: Request, next: Next) -> Response {
-    next.run(req).await
+    let uri = req.uri().clone();
+    let interval_ms = polling_interval_from_headers(req.headers());
+
+    let response = next.run(req).await;
+
+    let _billing = RequestBilling::classify(uri.path(), interval_ms, response.status());
+    response
 }
 
 #[cfg(test)]
@@ -114,8 +128,26 @@ mod tests {
     use axum::middleware::from_fn;
     use axum::routing::get;
     use axum_test::TestServer;
+    use http::HeaderValue;
     use test_case::test_case;
     use unleash_edge_types::metrics::instance_data::EdgeInstanceData;
+
+    #[test_case(None, None ; "missing")]
+    #[test_case(Some("15000"), Some(15_000) ; "a number")]
+    #[test_case(Some("0"), Some(0) ; "zero")]
+    #[test_case(Some("abc"), None ; "not a number")]
+    #[test_case(Some("-1"), None ; "negative")]
+    #[test_case(Some("18446744073709551616"), None ; "too large for u64")]
+    #[test_case(Some(" 15000 "), None ; "surrounding spaces")]
+    #[test_case(Some("15000.5"), None ; "not a whole number")]
+    fn reads_the_polling_interval(header: Option<&'static str>, expected: Option<u64>) {
+        let mut headers = HeaderMap::new();
+        if let Some(value) = header {
+            headers.insert(UNLEASH_INTERVAL, HeaderValue::from_static(value));
+        }
+
+        assert_eq!(polling_interval_from_headers(&headers), expected);
+    }
 
     #[test_case(None, 0)]
     #[test_case(Some(0), 0)]
