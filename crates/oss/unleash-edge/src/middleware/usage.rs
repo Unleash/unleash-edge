@@ -117,10 +117,14 @@ impl OpenWindow {
     #[cfg_attr(not(test), expect(dead_code))]
     fn count(&self, token: &TokenKey, request: BillableRequest) {
         let key = (token.clone(), request);
-        self.counts
-            .entry(key)
-            .or_default()
-            .fetch_add(1, Ordering::Relaxed);
+        match self.counts.get(&key) {
+            Some(counter) => counter.fetch_add(1, Ordering::Relaxed),
+            None => self
+                .counts
+                .entry(key)
+                .or_default()
+                .fetch_add(1, Ordering::Relaxed),
+        };
     }
 }
 
@@ -399,6 +403,30 @@ mod tests {
         });
 
         assert_eq!(counted(&window, &token, request), 80_000);
+    }
+
+    #[test]
+    fn counts_a_known_key_while_another_reader_holds_it() {
+        let window = OpenWindow::default();
+        let token = TokenKey("v2:selector".into());
+        let request = BillableRequest::Frontend;
+        window.count(&token, request);
+
+        let reader = window.counts.get(&(token.clone(), request));
+        let (done, finished) = std::sync::mpsc::channel();
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                window.count(&token, request);
+                done.send(()).expect("the test is still waiting");
+            });
+
+            let counted_in_time = finished.recv_timeout(std::time::Duration::from_secs(1));
+            drop(reader);
+            assert!(counted_in_time.is_ok(), "counting waited for a write lock");
+        });
+
+        assert_eq!(counted(&window, &token, request), 2);
     }
 
     #[test]
