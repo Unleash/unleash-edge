@@ -133,8 +133,7 @@ fn build_sse_stream(
         es_client_builder = es_client_builder.header(key, value)?;
     }
 
-    #[expect(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let transport = launchdarkly_sdk_transport::HyperTransport::new_https()
         .context("Failed to create EventSource HTTPS transport")?;
     let client = es_client_builder
