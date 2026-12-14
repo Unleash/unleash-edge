@@ -3,8 +3,10 @@ use axum::middleware::Next;
 use axum::response::Response;
 use dashmap::DashMap;
 use http::{HeaderMap, StatusCode};
+use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use unleash_edge_types::headers::UNLEASH_INTERVAL;
+use unleash_edge_types::tokens::redacted_token;
 
 const DEFAULT_FEATURES_INTERVAL_MS: u64 = 15_000;
 const FEATURES_BUCKET_SIZE_MS: u64 = 5_000;
@@ -104,11 +106,23 @@ impl BillableRequest {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Hash, Clone)]
+#[derive(PartialEq, Eq, Hash, Clone)]
 #[cfg_attr(not(test), expect(dead_code))]
 enum TokenKey {
     V1(String),
     V2(String),
+}
+
+impl fmt::Debug for TokenKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TokenKey::V1(token) => f
+                .debug_tuple("V1")
+                .field(&redacted_token(token).unwrap_or_else(|| "[redacted]".into()))
+                .finish(),
+            TokenKey::V2(selector) => f.debug_tuple("V2").field(selector).finish(),
+        }
+    }
 }
 
 #[cfg_attr(not(test), expect(dead_code))]
@@ -451,6 +465,18 @@ mod tests {
         let key = TokenKey::parse(&token).expect("a valid v2 token");
 
         assert!(!format!("{key:?}").contains(V2_SECRET));
+    }
+
+    #[test]
+    fn v1_keys_never_show_the_secret() {
+        let secret = "abcdefghijklmnopqrstuvwxyz";
+        let token = format!("*:development.{secret}");
+
+        let key = TokenKey::parse(&token).expect("a valid v1 token");
+
+        let debug = format!("{key:?}");
+        assert!(!debug.contains(secret));
+        assert_eq!(debug, r#"V1("*:development.abcdef****uvwxyz")"#);
     }
 
     #[test_case("" ; "empty")]
