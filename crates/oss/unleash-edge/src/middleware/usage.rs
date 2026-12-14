@@ -32,13 +32,15 @@ impl BillableRequest {
             .strip_prefix("/api")
             .filter(|rest| rest.starts_with('/'))
             .unwrap_or(path);
-        let segments: Vec<&str> = path.split('/').skip(1).collect();
+        let mut segments = path.split('/').skip(1);
 
-        match segments.as_slice() {
-            ["client", "features", ..] | ["client", "delta"] => Some(BillableRequest::Features),
-            ["client", "metrics"] => Some(BillableRequest::Metrics),
-            ["client", "streaming"] => Some(BillableRequest::StreamingConnection),
-            ["frontend" | "proxy", ..] => Some(BillableRequest::Frontend),
+        match (segments.next(), segments.next(), segments.next()) {
+            (Some("client"), Some("features"), _) | (Some("client"), Some("delta"), None) => {
+                Some(BillableRequest::Features)
+            }
+            (Some("client"), Some("metrics"), None) => Some(BillableRequest::Metrics),
+            (Some("client"), Some("streaming"), None) => Some(BillableRequest::StreamingConnection),
+            (Some("frontend" | "proxy"), _, _) => Some(BillableRequest::Frontend),
             _ => None,
         }
     }
