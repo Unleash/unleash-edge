@@ -5664,6 +5664,7 @@ dependencies = [
  "rustls-pemfile",
  "serde_json",
  "socket2",
+ "test-case",
  "tokio",
  "tokio-rustls",
  "tower 0.5.3",
