@@ -105,7 +105,46 @@ impl BillableRequest {
 }
 
 #[derive(Debug, PartialEq, Eq, Hash, Clone)]
-struct TokenKey(String);
+#[cfg_attr(not(test), expect(dead_code))]
+enum TokenKey {
+    V1(String),
+    V2(String),
+}
+
+#[cfg_attr(not(test), expect(dead_code))]
+impl TokenKey {
+    const V1_SECRET_MIN_LENGTH: usize = 13;
+    const V2_SELECTOR_LENGTH: usize = 22;
+    const V2_SECRET_LENGTH: usize = 43;
+
+    fn parse(token: &str) -> Option<Self> {
+        let (projects, rest) = token.split_once(':')?;
+        let (environment, secret) = rest.split_once('.')?;
+        if projects.is_empty() || environment.is_empty() || environment.contains(':') {
+            return None;
+        }
+
+        match secret.strip_prefix("v2_") {
+            Some(selector_and_secret) => Self::parse_v2(selector_and_secret),
+            None => (secret.len() >= Self::V1_SECRET_MIN_LENGTH && is_base64url(secret))
+                .then(|| TokenKey::V1(token.to_owned())),
+        }
+    }
+
+    fn parse_v2(selector_and_secret: &str) -> Option<Self> {
+        let (selector, rest) = selector_and_secret.split_at_checked(Self::V2_SELECTOR_LENGTH)?;
+        let secret = rest.strip_prefix('_')?;
+
+        (is_base64url(selector) && secret.len() == Self::V2_SECRET_LENGTH && is_base64url(secret))
+            .then(|| TokenKey::V2(selector.to_owned()))
+    }
+}
+
+#[cfg_attr(not(test), expect(dead_code))]
+fn is_base64url(text: &str) -> bool {
+    text.bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
 
 #[derive(Default)]
 #[cfg_attr(not(test), expect(dead_code))]
@@ -377,6 +416,57 @@ mod tests {
         );
     }
 
+    const V2_SECRET: &str = "abcdefghijklmnopqrstuvwxyz0123456789-_ABCDE";
+
+    #[test_case("*:development.5c806b5320c88cf27e81f3e9b97dab298a77d5879316e3c2d806206b" ; "all projects")]
+    #[test_case("default:production.abcdefghijklm" ; "shortest secret")]
+    #[test_case("[]:development.abc-def_ghi-jkl" ; "no projects and dashes")]
+    fn parses_v1_tokens_as_the_whole_token(token: &str) {
+        assert_eq!(TokenKey::parse(token), Some(TokenKey::V1(token.into())));
+    }
+
+    #[test_case("Q2hhbmdlTWVQbGVhc2VYWQ" ; "plain selector")]
+    #[test_case("selector_abcdefghijklm" ; "selector with an underscore")]
+    #[test_case("-_-_-_-_-_-_-_-_-_-_-_" ; "selector of only separators")]
+    fn parses_v2_tokens_as_their_selector(selector: &str) {
+        let token = format!("*:development.v2_{selector}_{V2_SECRET}");
+
+        assert_eq!(TokenKey::parse(&token), Some(TokenKey::V2(selector.into())));
+    }
+
+    #[test_case("*:development.v2_short_abcdefghijklmnopqrstuvwxyz0123456789-_ABCDE" ; "short selector")]
+    #[test_case("*:development.v2_Q2hhbmdlTWVQbGVhc2VYWQ_tooshort" ; "short secret")]
+    #[test_case("*:development.v2_Q2hhbmdlTWVQbGVhc2VYWQ_abcdefghijklmnopqrstuvwxyz0123456789-_ABCDEF" ; "long secret")]
+    #[test_case("*:development.v2_Q2hhbmdlTWVQbGVhc2VYWQ" ; "no secret")]
+    #[test_case("*:development.v2_Q2hhbmdlTWVQbGVhc2VYW!_abcdefghijklmnopqrstuvwxyz0123456789-_ABCDE" ; "selector not base64url")]
+    #[test_case("*:development.v2_Q2hhbmdlTWVQbGVhc2VYWQ_abcdefghijklmnopqrstuvwxyz0123456789-_ABCD!" ; "secret not base64url")]
+    fn rejects_malformed_v2_tokens(token: &str) {
+        assert_eq!(TokenKey::parse(token), None);
+    }
+
+    #[test]
+    fn v2_keys_never_show_the_secret() {
+        let token = format!("*:development.v2_Q2hhbmdlTWVQbGVhc2VYWQ_{V2_SECRET}");
+
+        let key = TokenKey::parse(&token).expect("a valid v2 token");
+
+        assert!(!format!("{key:?}").contains(V2_SECRET));
+    }
+
+    #[test_case("" ; "empty")]
+    #[test_case("development.abcdefghijklm" ; "no colon")]
+    #[test_case("*:development-abcdefghijklm" ; "no dot")]
+    #[test_case(":development.abcdefghijklm" ; "empty projects")]
+    #[test_case("*:.abcdefghijklm" ; "empty environment")]
+    #[test_case("*:dev:elopment.abcdefghijklm" ; "colon in the environment")]
+    #[test_case("*:development.abcdefghijkl" ; "secret of 12 characters")]
+    #[test_case("*:development." ; "empty secret")]
+    #[test_case("*:development.abcdefghijkl!" ; "secret not base64url")]
+    #[test_case("*:development.abcdef.ghijklm" ; "dot in the secret")]
+    fn rejects_tokens_of_other_shapes(token: &str) {
+        assert_eq!(TokenKey::parse(token), None);
+    }
+
     fn counted(window: &OpenWindow, token: &TokenKey, request: BillableRequest) -> u64 {
         window
             .counts
@@ -392,7 +482,7 @@ mod tests {
     #[test]
     fn counts_the_same_token_and_request_together() {
         let window = OpenWindow::default();
-        let token = TokenKey("v2:selector".into());
+        let token = TokenKey::V2("Q2hhbmdlTWVQbGVhc2VYWQ".into());
 
         for _ in 0..3 {
             window.count(&token, BillableRequest::Frontend);
@@ -404,7 +494,7 @@ mod tests {
     #[test]
     fn counts_from_many_threads_without_losing_any() {
         let window = OpenWindow::default();
-        let token = TokenKey("v2:selector".into());
+        let token = TokenKey::V2("Q2hhbmdlTWVQbGVhc2VYWQ".into());
         let request = BillableRequest::Features(IntervalBucket::for_features(None));
 
         std::thread::scope(|scope| {
@@ -423,7 +513,7 @@ mod tests {
     #[test]
     fn counts_a_known_key_while_another_reader_holds_it() {
         let window = OpenWindow::default();
-        let token = TokenKey("v2:selector".into());
+        let token = TokenKey::V2("Q2hhbmdlTWVQbGVhc2VYWQ".into());
         let request = BillableRequest::Frontend;
         window.count(&token, request);
 
@@ -447,7 +537,7 @@ mod tests {
     #[test]
     fn counts_features_buckets_apart() {
         let window = OpenWindow::default();
-        let token = TokenKey("v2:selector".into());
+        let token = TokenKey::V2("Q2hhbmdlTWVQbGVhc2VYWQ".into());
         let default_bucket = BillableRequest::Features(IntervalBucket::for_features(None));
         let slower_bucket = BillableRequest::Features(IntervalBucket::for_features(Some(20_000)));
 
@@ -461,7 +551,7 @@ mod tests {
     #[test]
     fn counts_metrics_buckets_apart() {
         let window = OpenWindow::default();
-        let token = TokenKey("v2:selector".into());
+        let token = TokenKey::V2("Q2hhbmdlTWVQbGVhc2VYWQ".into());
         let default_bucket = BillableRequest::Metrics(IntervalBucket::for_metrics(None));
         let slower_bucket = BillableRequest::Metrics(IntervalBucket::for_metrics(Some(120_000)));
 
@@ -475,7 +565,7 @@ mod tests {
     #[test]
     fn counts_intervals_in_the_same_bucket_together() {
         let window = OpenWindow::default();
-        let token = TokenKey("v2:selector".into());
+        let token = TokenKey::V2("Q2hhbmdlTWVQbGVhc2VYWQ".into());
 
         window.count(
             &token,
