@@ -5737,7 +5737,7 @@ dependencies = [
  "unleash-edge-request-logger",
  "unleash-edge-tracing",
  "unleash-edge-types",
- "unleash-types",
+ "unleash-types 0.17.0",
  "unleash-yggdrasil",
  "url",
  "utoipa",
@@ -5765,7 +5765,7 @@ dependencies = [
  "unleash-edge-persistence",
  "unleash-edge-streaming",
  "unleash-edge-types",
- "unleash-types",
+ "unleash-types 0.17.0",
 ]
 
 [[package]]
@@ -5787,7 +5787,7 @@ dependencies = [
  "unleash-edge-http-client",
  "unleash-edge-persistence",
  "unleash-edge-types",
- "unleash-types",
+ "unleash-types 0.17.0",
 ]
 
 [[package]]
@@ -5810,7 +5810,7 @@ dependencies = [
  "unleash-edge-http-client",
  "unleash-edge-persistence",
  "unleash-edge-types",
- "unleash-types",
+ "unleash-types 0.17.0",
 ]
 
 [[package]]
@@ -5862,7 +5862,7 @@ dependencies = [
  "unleash-edge-metrics",
  "unleash-edge-streaming",
  "unleash-edge-types",
- "unleash-types",
+ "unleash-types 0.17.0",
  "unleash-yggdrasil",
  "utoipa",
 ]
@@ -5879,7 +5879,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-test",
- "unleash-types",
+ "unleash-types 0.17.0",
 ]
 
 [[package]]
@@ -5892,7 +5892,7 @@ dependencies = [
  "tokio",
  "tracing",
  "unleash-edge-types",
- "unleash-types",
+ "unleash-types 0.17.0",
  "unleash-yggdrasil",
 ]
 
@@ -5979,7 +5979,7 @@ dependencies = [
  "unleash-edge-http-client",
  "unleash-edge-persistence",
  "unleash-edge-types",
- "unleash-types",
+ "unleash-types 0.17.0",
  "unleash-yggdrasil",
 ]
 
@@ -5990,7 +5990,7 @@ dependencies = [
  "dashmap",
  "tokio",
  "unleash-edge-types",
- "unleash-types",
+ "unleash-types 0.17.0",
 ]
 
 [[package]]
@@ -6001,7 +6001,7 @@ dependencies = [
  "tracing",
  "unleash-edge-delta",
  "unleash-edge-types",
- "unleash-types",
+ "unleash-types 0.17.0",
  "unleash-yggdrasil",
 ]
 
@@ -6040,7 +6040,7 @@ dependencies = [
  "unleash-edge-feature-refresh",
  "unleash-edge-http-client",
  "unleash-edge-types",
- "unleash-types",
+ "unleash-types 0.17.0",
  "unleash-yggdrasil",
 ]
 
@@ -6067,7 +6067,7 @@ dependencies = [
  "unleash-edge-feature-refresh",
  "unleash-edge-metrics",
  "unleash-edge-types",
- "unleash-types",
+ "unleash-types 0.17.0",
  "unleash-yggdrasil",
  "utoipa",
 ]
@@ -6100,7 +6100,7 @@ dependencies = [
  "ulid",
  "unleash-edge-cli",
  "unleash-edge-types",
- "unleash-types",
+ "unleash-types 0.17.0",
  "unleash-yggdrasil",
  "url",
 ]
@@ -6146,7 +6146,7 @@ dependencies = [
  "unleash-edge-http-client",
  "unleash-edge-persistence",
  "unleash-edge-types",
- "unleash-types",
+ "unleash-types 0.17.0",
  "unleash-yggdrasil",
 ]
 
@@ -6178,7 +6178,7 @@ dependencies = [
  "ulid",
  "unleash-edge-http-client",
  "unleash-edge-types",
- "unleash-types",
+ "unleash-types 0.17.0",
 ]
 
 [[package]]
@@ -6200,7 +6200,7 @@ dependencies = [
  "unleash-edge-http-client",
  "unleash-edge-persistence",
  "unleash-edge-types",
- "unleash-types",
+ "unleash-types 0.17.0",
  "unleash-yggdrasil",
 ]
 
@@ -6228,7 +6228,7 @@ dependencies = [
  "unleash-edge-delta",
  "unleash-edge-feature-cache",
  "unleash-edge-types",
- "unleash-types",
+ "unleash-types 0.17.0",
 ]
 
 [[package]]
@@ -6265,7 +6265,7 @@ dependencies = [
  "unleash-edge-http-client",
  "unleash-edge-persistence",
  "unleash-edge-types",
- "unleash-types",
+ "unleash-types 0.17.0",
  "unleash-yggdrasil",
 ]
 
@@ -6309,7 +6309,7 @@ dependencies = [
  "tokio",
  "tracing",
  "ulid",
- "unleash-types",
+ "unleash-types 0.17.0",
  "unleash-yggdrasil",
  "utoipa",
 ]
@@ -6319,6 +6319,18 @@ name = "unleash-types"
 version = "0.16.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af6d60892fa69f3c0f2b09d6835f4a89e6ccee41d382caeb03889763ab3a9a62"
+dependencies = [
+ "chrono",
+ "derive_builder",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "unleash-types"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1210a8a1afd1f411c8f62ab4ad55ea8f5e07d5779473bea5f54afa2bf08609c"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -6352,7 +6364,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
- "unleash-types",
+ "unleash-types 0.16.4",
 ]
 
 [[package]]
