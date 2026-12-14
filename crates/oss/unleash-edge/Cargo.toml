@@ -86,5 +86,6 @@ url = { workspace = true }
 [dev-dependencies]
 ahash = { workspace = true }
 axum-test = { workspace = true }
+test-case = { workspace = true }
 tracing-test = { workspace = true }
 serde_json = { workspace = true }
