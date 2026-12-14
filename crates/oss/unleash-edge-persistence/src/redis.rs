@@ -37,6 +37,7 @@ impl RedisPersister {
         read_timeout: Duration,
         write_timeout: Duration,
     ) -> Result<RedisPersister, EdgeError> {
+        #[expect(deprecated)]
         if let Err(err) = rustls::crypto::ring::default_provider().install_default() {
             info!(
                 "Failed to install default crypto provider, this is likely because another system has already installed it: {:?}",
@@ -57,6 +58,7 @@ impl RedisPersister {
         read_timeout: Duration,
         write_timeout: Duration,
     ) -> Result<RedisPersister, EdgeError> {
+        #[expect(deprecated)]
         if let Err(err) = rustls::crypto::ring::default_provider().install_default() {
             info!(
                 "Failed to install default crypto provider, this is likely because another system has already installed it: {:?}",

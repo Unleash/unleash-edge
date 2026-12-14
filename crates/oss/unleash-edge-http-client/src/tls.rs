@@ -32,6 +32,7 @@ pub(crate) fn build_upstream_certificate(
 }
 
 pub fn config(tls_config: TlsOptions) -> Result<ServerConfig, EdgeError> {
+    #[expect(deprecated)]
     if let Err(err) = rustls::crypto::ring::default_provider().install_default() {
         info!(
             "Failed to install default crypto provider, this is likely because another system has already installed it: {:?}",
@@ -68,6 +69,7 @@ mod tests {
     #[test]
     pub fn provider_installation_does_not_fail_if_already_installed_by_another_subsystem() {
         // setup a default provider and run it within our test
+        #[expect(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         // now we should be able to call config safely without failing but raising a warning instead
         let tls_options = TlsOptions {
