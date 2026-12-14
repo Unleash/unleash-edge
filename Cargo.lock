@@ -5822,10 +5822,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "unleash-edge-consumption"
-version = "20.7.0"
-
-[[package]]
 name = "unleash-edge-context-enrichers"
 version = "20.7.0"
 dependencies = [
