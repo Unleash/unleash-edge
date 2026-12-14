@@ -1,11 +1,9 @@
 use rustls::ServerConfig;
-use rustls::crypto::CryptoProvider;
 use rustls::pki_types::PrivateKeyDer;
 use rustls_pemfile::{certs, pkcs8_private_keys};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::{fs, fs::File, io::BufReader};
-use tracing::info;
 use unleash_edge_cli::TlsOptions;
 use unleash_edge_types::EdgeResult;
 use unleash_edge_types::errors::{CertificateError, EdgeError};
@@ -34,12 +32,6 @@ pub(crate) fn build_upstream_certificate(
 }
 
 pub fn config(tls_config: TlsOptions) -> Result<ServerConfig, EdgeError> {
-    if let Err(err) = rustls::crypto::aws_lc_rs::default_provider().install_default() {
-        info!(
-            "Failed to install default crypto provider, this is likely because another system has already installed it: {:?}",
-            err
-        );
-    }
     let mut cert_file = BufReader::new(
         File::open(
             tls_config
@@ -49,9 +41,7 @@ pub fn config(tls_config: TlsOptions) -> Result<ServerConfig, EdgeError> {
         )
         .map_err(|_| EdgeError::TlsError("Failed to open certfile".to_string()))?,
     );
-    let provider = CryptoProvider::get_default()
-        .cloned()
-        .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut key_file = BufReader::new(
         File::open(tls_config.tls_server_key.expect("No server key").as_path())
             .expect("Could not read cert file"),
