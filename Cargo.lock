@@ -5682,6 +5682,7 @@ version = "20.7.0"
 dependencies = [
  "ahash",
  "anyhow",
+ "arc-swap",
  "aws-config",
  "aws-sdk-s3",
  "axum",

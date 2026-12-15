@@ -1,9 +1,11 @@
-use axum::extract::Request;
+use arc_swap::ArcSwap;
+use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
 use dashmap::DashMap;
 use http::{HeaderMap, StatusCode};
 use std::fmt;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
@@ -18,7 +20,11 @@ const METRICS_BUCKET_SIZE_MS: u64 = 60_000;
 const LONGEST_BUCKET_START_MS: u64 = 3_600_000;
 const WINDOW_LENGTH: Duration = Duration::from_secs(60);
 
-pub(crate) async fn count_billable_requests(req: Request, next: Next) -> Response {
+pub(crate) async fn count_billable_requests(
+    State(_current_window): State<CurrentWindow>,
+    req: Request,
+    next: Next,
+) -> Response {
     let uri = req.uri().clone();
     let interval_ms = polling_interval_from_headers(req.headers());
 
@@ -181,6 +187,10 @@ fn is_base64url(text: &str) -> bool {
         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
+#[derive(Clone, Default)]
+#[cfg_attr(not(test), expect(dead_code))]
+pub(crate) struct CurrentWindow(Arc<ArcSwap<OpenWindow>>);
+
 #[derive(Default)]
 #[cfg_attr(not(test), expect(dead_code))]
 struct OpenWindow {
@@ -229,7 +239,7 @@ mod tests {
 
     use axum::Router;
     use axum::http::StatusCode;
-    use axum::middleware::from_fn;
+    use axum::middleware::from_fn_with_state;
     use axum::routing::get;
     use axum_test::TestServer;
     use http::HeaderValue;
@@ -628,15 +638,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn passes_the_response_through_unchanged() {
+    async fn passes_responses_through_while_holding_the_given_window() {
+        let current_window = CurrentWindow::default();
+        let holders_before = Arc::strong_count(&current_window.0);
+
         let router = Router::new()
             .route(
                 "/api/client/features",
                 get(|| async { (StatusCode::ACCEPTED, "handler body") }),
             )
-            .layer(from_fn(count_billable_requests));
-
+            .layer(from_fn_with_state(
+                current_window.clone(),
+                count_billable_requests,
+            ));
         let server = TestServer::builder().http_transport().build(router);
+
+        assert!(Arc::strong_count(&current_window.0) > holders_before);
 
         let response = server.get("/api/client/features").await;
 
