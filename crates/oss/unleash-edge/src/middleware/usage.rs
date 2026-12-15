@@ -1,7 +1,9 @@
 use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::Response;
+use dashmap::DashMap;
 use http::{HeaderMap, StatusCode};
+use std::sync::atomic::{AtomicU64, Ordering};
 use unleash_edge_types::headers::UNLEASH_INTERVAL;
 
 const DEFAULT_FEATURES_INTERVAL_MS: u64 = 15_000;
@@ -10,7 +12,7 @@ const DEFAULT_METRICS_INTERVAL_MS: u64 = 60_000;
 const METRICS_BUCKET_SIZE_MS: u64 = 60_000;
 const LONGEST_BUCKET_START_MS: u64 = 3_600_000;
 
-#[derive(Debug, PartialEq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 pub struct IntervalBucket(u64);
 
 impl IntervalBucket {
@@ -52,7 +54,7 @@ pub enum RequestBilling {
     NonBillable,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 pub enum BillableRequest {
     Features(IntervalBucket),
     Metrics(IntervalBucket),
@@ -100,6 +102,40 @@ impl BillableRequest {
             }
         }
     }
+}
+
+#[derive(Debug, PartialEq, Eq, Hash, Clone)]
+struct TokenKey(String);
+
+#[derive(Default)]
+#[cfg_attr(not(test), expect(dead_code))]
+struct OpenWindow {
+    counts: DashMap<TokenKey, RequestCounts>,
+}
+
+type RequestCounts = DashMap<BillableRequest, AtomicU64>;
+
+impl OpenWindow {
+    #[cfg_attr(not(test), expect(dead_code))]
+    fn count(&self, token: &TokenKey, request: BillableRequest) {
+        match self.counts.get(token) {
+            Some(requests) => count_request(&requests, request),
+            None => count_request(
+                &self.counts.entry(token.clone()).or_default().downgrade(),
+                request,
+            ),
+        }
+    }
+}
+
+fn count_request(requests: &RequestCounts, request: BillableRequest) {
+    match requests.get(&request) {
+        Some(counter) => counter.fetch_add(1, Ordering::Relaxed),
+        None => requests
+            .entry(request)
+            .or_default()
+            .fetch_add(1, Ordering::Relaxed),
+    };
 }
 
 fn polling_interval_from_headers(headers: &HeaderMap) -> Option<u64> {
@@ -338,6 +374,125 @@ mod tests {
         assert_eq!(
             RequestBilling::classify(path, None, status),
             RequestBilling::NonBillable
+        );
+    }
+
+    fn counted(window: &OpenWindow, token: &TokenKey, request: BillableRequest) -> u64 {
+        window
+            .counts
+            .get(token)
+            .and_then(|requests| {
+                requests
+                    .get(&request)
+                    .map(|count| count.load(Ordering::Relaxed))
+            })
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn counts_the_same_token_and_request_together() {
+        let window = OpenWindow::default();
+        let token = TokenKey("v2:selector".into());
+
+        for _ in 0..3 {
+            window.count(&token, BillableRequest::Frontend);
+        }
+
+        assert_eq!(counted(&window, &token, BillableRequest::Frontend), 3);
+    }
+
+    #[test]
+    fn counts_from_many_threads_without_losing_any() {
+        let window = OpenWindow::default();
+        let token = TokenKey("v2:selector".into());
+        let request = BillableRequest::Features(IntervalBucket::for_features(None));
+
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..10_000 {
+                        window.count(&token, request);
+                    }
+                });
+            }
+        });
+
+        assert_eq!(counted(&window, &token, request), 80_000);
+    }
+
+    #[test]
+    fn counts_a_known_key_while_another_reader_holds_it() {
+        let window = OpenWindow::default();
+        let token = TokenKey("v2:selector".into());
+        let request = BillableRequest::Frontend;
+        window.count(&token, request);
+
+        let reader = window.counts.get(&token);
+        let (done, finished) = std::sync::mpsc::channel();
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                window.count(&token, request);
+                done.send(()).expect("the test is still waiting");
+            });
+
+            let counted_in_time = finished.recv_timeout(std::time::Duration::from_secs(1));
+            drop(reader);
+            assert!(counted_in_time.is_ok(), "counting waited for a write lock");
+        });
+
+        assert_eq!(counted(&window, &token, request), 2);
+    }
+
+    #[test]
+    fn counts_features_buckets_apart() {
+        let window = OpenWindow::default();
+        let token = TokenKey("v2:selector".into());
+        let default_bucket = BillableRequest::Features(IntervalBucket::for_features(None));
+        let slower_bucket = BillableRequest::Features(IntervalBucket::for_features(Some(20_000)));
+
+        window.count(&token, default_bucket);
+        window.count(&token, slower_bucket);
+
+        assert_eq!(counted(&window, &token, default_bucket), 1);
+        assert_eq!(counted(&window, &token, slower_bucket), 1);
+    }
+
+    #[test]
+    fn counts_metrics_buckets_apart() {
+        let window = OpenWindow::default();
+        let token = TokenKey("v2:selector".into());
+        let default_bucket = BillableRequest::Metrics(IntervalBucket::for_metrics(None));
+        let slower_bucket = BillableRequest::Metrics(IntervalBucket::for_metrics(Some(120_000)));
+
+        window.count(&token, default_bucket);
+        window.count(&token, slower_bucket);
+
+        assert_eq!(counted(&window, &token, default_bucket), 1);
+        assert_eq!(counted(&window, &token, slower_bucket), 1);
+    }
+
+    #[test]
+    fn counts_intervals_in_the_same_bucket_together() {
+        let window = OpenWindow::default();
+        let token = TokenKey("v2:selector".into());
+
+        window.count(
+            &token,
+            BillableRequest::Features(IntervalBucket::for_features(Some(20_000))),
+        );
+        window.count(
+            &token,
+            BillableRequest::Features(IntervalBucket::for_features(Some(24_999))),
+        );
+
+        assert_eq!(
+            counted(
+                &window,
+                &token,
+                BillableRequest::Features(IntervalBucket::for_features(Some(20_000)))
+            ),
+            2
         );
     }
 
