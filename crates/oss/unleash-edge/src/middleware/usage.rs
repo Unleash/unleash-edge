@@ -19,7 +19,7 @@ const LONGEST_BUCKET_START_MS: u64 = 3_600_000;
 const WINDOW_LENGTH: Duration = Duration::from_secs(60);
 
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
-pub struct IntervalBucket(u64);
+struct IntervalBucket(u64);
 
 impl IntervalBucket {
     fn for_features(interval_ms: Option<u64>) -> Self {
@@ -55,13 +55,13 @@ impl IntervalBucket {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum RequestBilling {
+enum RequestBilling {
     Billable(BillableRequest),
     NonBillable,
 }
 
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
-pub enum BillableRequest {
+enum BillableRequest {
     Features(IntervalBucket),
     Metrics(IntervalBucket),
     Frontend,
@@ -69,7 +69,7 @@ pub enum BillableRequest {
 }
 
 impl RequestBilling {
-    pub fn classify(path: &str, interval_ms: Option<u64>, status: StatusCode) -> Self {
+    fn classify(path: &str, interval_ms: Option<u64>, status: StatusCode) -> Self {
         match BillableRequest::for_path(path, interval_ms) {
             Some(request) if request.bills_with(status) => RequestBilling::Billable(request),
             _ => RequestBilling::NonBillable,
@@ -213,7 +213,7 @@ fn polling_interval_from_headers(headers: &HeaderMap) -> Option<u64> {
         .and_then(|value| value.parse::<u64>().ok())
 }
 
-pub async fn count_billable_requests(req: Request, next: Next) -> Response {
+pub(crate) async fn count_billable_requests(req: Request, next: Next) -> Response {
     let uri = req.uri().clone();
     let interval_ms = polling_interval_from_headers(req.headers());
 
