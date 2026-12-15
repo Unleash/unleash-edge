@@ -5,6 +5,9 @@ use dashmap::DashMap;
 use http::{HeaderMap, StatusCode};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+use tokio::time::{Instant, MissedTickBehavior, interval_at};
+use unleash_edge_types::BackgroundTask;
 use unleash_edge_types::headers::UNLEASH_INTERVAL;
 use unleash_edge_types::tokens::redacted_token;
 
@@ -13,6 +16,7 @@ const FEATURES_BUCKET_SIZE_MS: u64 = 5_000;
 const DEFAULT_METRICS_INTERVAL_MS: u64 = 60_000;
 const METRICS_BUCKET_SIZE_MS: u64 = 60_000;
 const LONGEST_BUCKET_START_MS: u64 = 3_600_000;
+const WINDOW_LENGTH: Duration = Duration::from_secs(60);
 
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 pub struct IntervalBucket(u64);
@@ -189,6 +193,17 @@ fn count_request(requests: &RequestCounts, request: BillableRequest) {
             .or_default()
             .fetch_add(1, Ordering::Relaxed),
     };
+}
+
+pub(crate) fn create_usage_sealer_task(mut seal: impl FnMut() + Send + 'static) -> BackgroundTask {
+    Box::pin(async move {
+        let mut ticks = interval_at(Instant::now() + WINDOW_LENGTH, WINDOW_LENGTH);
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            ticks.tick().await;
+            seal();
+        }
+    })
 }
 
 fn polling_interval_from_headers(headers: &HeaderMap) -> Option<u64> {
