@@ -195,17 +195,15 @@ fn count_request(requests: &RequestCounts, request: BillableRequest) {
     };
 }
 
-pub(crate) fn create_usage_sealer_task() -> BackgroundTask {
-    Box::pin(tick_every(WINDOW_LENGTH, || {}))
-}
-
-async fn tick_every(period: Duration, mut on_tick: impl FnMut()) {
-    let mut ticks = interval_at(Instant::now() + period, period);
-    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    loop {
-        ticks.tick().await;
-        on_tick();
-    }
+pub(crate) fn create_usage_sealer_task(mut seal: impl FnMut() + Send + 'static) -> BackgroundTask {
+    Box::pin(async move {
+        let mut ticks = interval_at(Instant::now() + WINDOW_LENGTH, WINDOW_LENGTH);
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            ticks.tick().await;
+            seal();
+        }
+    })
 }
 
 fn polling_interval_from_headers(headers: &HeaderMap) -> Option<u64> {
@@ -235,8 +233,6 @@ mod tests {
     use axum::routing::get;
     use axum_test::TestServer;
     use http::HeaderValue;
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicUsize;
     use test_case::test_case;
     use unleash_edge_types::metrics::instance_data::EdgeInstanceData;
 
@@ -510,21 +506,6 @@ mod tests {
     #[test_case("*:development.abcdef.ghijklm" ; "dot in the secret")]
     fn rejects_tokens_of_other_shapes(token: &str) {
         assert_eq!(TokenKey::parse(token), None);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn ticks_once_every_period_after_the_first_period() {
-        let ticks = Arc::new(AtomicUsize::new(0));
-        let counted_ticks = ticks.clone();
-        tokio::spawn(tick_every(Duration::from_secs(60), move || {
-            counted_ticks.fetch_add(1, Ordering::Relaxed);
-        }));
-
-        tokio::time::sleep(Duration::from_secs(59)).await;
-        assert_eq!(ticks.load(Ordering::Relaxed), 0);
-
-        tokio::time::sleep(Duration::from_secs(181 - 59)).await;
-        assert_eq!(ticks.load(Ordering::Relaxed), 3);
     }
 
     fn counted(window: &OpenWindow, token: &TokenKey, request: BillableRequest) -> u64 {

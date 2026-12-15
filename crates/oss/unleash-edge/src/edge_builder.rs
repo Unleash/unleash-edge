@@ -821,7 +821,7 @@ fn create_edge_mode_background_tasks(
             startup_tokens.clone(),
             metrics_interval_seconds,
         ),
-        create_usage_sealer_task(),
+        create_usage_sealer_task(|| {}),
         create_revalidation_task(&validator, token_revalidation_interval_seconds),
         create_revalidation_of_startup_tokens_task(
             &validator,
