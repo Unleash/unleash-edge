@@ -18,63 +18,44 @@ const METRICS_BUCKET_SIZE_MS: u64 = 60_000;
 const LONGEST_BUCKET_START_MS: u64 = 3_600_000;
 const WINDOW_LENGTH: Duration = Duration::from_secs(60);
 
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
-pub struct IntervalBucket(u64);
+pub(crate) async fn count_billable_requests(req: Request, next: Next) -> Response {
+    let uri = req.uri().clone();
+    let interval_ms = polling_interval_from_headers(req.headers());
 
-impl IntervalBucket {
-    fn for_features(interval_ms: Option<u64>) -> Self {
-        match interval_ms {
-            None | Some(0..=DEFAULT_FEATURES_INTERVAL_MS) => IntervalBucket(0),
-            Some(interval) if interval > LONGEST_BUCKET_START_MS => {
-                IntervalBucket(LONGEST_BUCKET_START_MS)
-            }
-            Some(interval) => IntervalBucket(
-                DEFAULT_FEATURES_INTERVAL_MS
-                    + (interval - DEFAULT_FEATURES_INTERVAL_MS) / FEATURES_BUCKET_SIZE_MS
-                        * FEATURES_BUCKET_SIZE_MS,
-            ),
-        }
-    }
+    let response = next.run(req).await;
 
-    fn for_metrics(interval_ms: Option<u64>) -> Self {
-        match interval_ms {
-            None | Some(0..=DEFAULT_METRICS_INTERVAL_MS) => IntervalBucket(0),
-            Some(interval) if interval > LONGEST_BUCKET_START_MS => {
-                IntervalBucket(LONGEST_BUCKET_START_MS)
-            }
-            Some(interval) => {
-                IntervalBucket(interval / METRICS_BUCKET_SIZE_MS * METRICS_BUCKET_SIZE_MS)
-            }
-        }
-    }
+    let _billing = RequestBilling::classify(uri.path(), interval_ms, response.status());
+    response
+}
 
-    #[cfg_attr(not(test), expect(dead_code))]
-    fn start_ms(&self) -> u64 {
-        self.0
-    }
+fn polling_interval_from_headers(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get(UNLEASH_INTERVAL)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
 }
 
 #[derive(Debug, PartialEq)]
-pub enum RequestBilling {
+enum RequestBilling {
     Billable(BillableRequest),
     NonBillable,
 }
 
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
-pub enum BillableRequest {
-    Features(IntervalBucket),
-    Metrics(IntervalBucket),
-    Frontend,
-    StreamingConnection,
-}
-
 impl RequestBilling {
-    pub fn classify(path: &str, interval_ms: Option<u64>, status: StatusCode) -> Self {
+    fn classify(path: &str, interval_ms: Option<u64>, status: StatusCode) -> Self {
         match BillableRequest::for_path(path, interval_ms) {
             Some(request) if request.bills_with(status) => RequestBilling::Billable(request),
             _ => RequestBilling::NonBillable,
         }
     }
+}
+
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+enum BillableRequest {
+    Features(IntervalBucket),
+    Metrics(IntervalBucket),
+    Frontend,
+    StreamingConnection,
 }
 
 impl BillableRequest {
@@ -110,23 +91,47 @@ impl BillableRequest {
     }
 }
 
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+struct IntervalBucket(u64);
+
+impl IntervalBucket {
+    fn for_features(interval_ms: Option<u64>) -> Self {
+        match interval_ms {
+            None | Some(0..=DEFAULT_FEATURES_INTERVAL_MS) => IntervalBucket(0),
+            Some(interval) if interval > LONGEST_BUCKET_START_MS => {
+                IntervalBucket(LONGEST_BUCKET_START_MS)
+            }
+            Some(interval) => IntervalBucket(
+                DEFAULT_FEATURES_INTERVAL_MS
+                    + (interval - DEFAULT_FEATURES_INTERVAL_MS) / FEATURES_BUCKET_SIZE_MS
+                        * FEATURES_BUCKET_SIZE_MS,
+            ),
+        }
+    }
+
+    fn for_metrics(interval_ms: Option<u64>) -> Self {
+        match interval_ms {
+            None | Some(0..=DEFAULT_METRICS_INTERVAL_MS) => IntervalBucket(0),
+            Some(interval) if interval > LONGEST_BUCKET_START_MS => {
+                IntervalBucket(LONGEST_BUCKET_START_MS)
+            }
+            Some(interval) => {
+                IntervalBucket(interval / METRICS_BUCKET_SIZE_MS * METRICS_BUCKET_SIZE_MS)
+            }
+        }
+    }
+
+    #[cfg_attr(not(test), expect(dead_code))]
+    fn start_ms(&self) -> u64 {
+        self.0
+    }
+}
+
 #[derive(PartialEq, Eq, Hash, Clone)]
 #[cfg_attr(not(test), expect(dead_code))]
 enum TokenKey {
     V1(String),
     V2(String),
-}
-
-impl fmt::Debug for TokenKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            TokenKey::V1(token) => f
-                .debug_tuple("V1")
-                .field(&redacted_token(token).unwrap_or_else(|| "[redacted]".into()))
-                .finish(),
-            TokenKey::V2(selector) => f.debug_tuple("V2").field(selector).finish(),
-        }
-    }
 }
 
 #[cfg_attr(not(test), expect(dead_code))]
@@ -155,6 +160,18 @@ impl TokenKey {
 
         (is_base64url(selector) && secret.len() == Self::V2_SECRET_LENGTH && is_base64url(secret))
             .then(|| TokenKey::V2(selector.to_owned()))
+    }
+}
+
+impl fmt::Debug for TokenKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TokenKey::V1(token) => f
+                .debug_tuple("V1")
+                .field(&redacted_token(token).unwrap_or_else(|| "[redacted]".into()))
+                .finish(),
+            TokenKey::V2(selector) => f.debug_tuple("V2").field(selector).finish(),
+        }
     }
 }
 
@@ -204,23 +221,6 @@ pub(crate) fn create_usage_sealer_task(mut seal: impl FnMut() + Send + 'static) 
             seal();
         }
     })
-}
-
-fn polling_interval_from_headers(headers: &HeaderMap) -> Option<u64> {
-    headers
-        .get(UNLEASH_INTERVAL)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok())
-}
-
-pub async fn count_billable_requests(req: Request, next: Next) -> Response {
-    let uri = req.uri().clone();
-    let interval_ms = polling_interval_from_headers(req.headers());
-
-    let response = next.run(req).await;
-
-    let _billing = RequestBilling::classify(uri.path(), interval_ms, response.status());
-    response
 }
 
 #[cfg(test)]
