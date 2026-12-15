@@ -314,7 +314,7 @@ pub fn anonymize_token(edge_token: &EdgeToken) -> EdgeToken {
     }
 }
 
-fn redacted_token(token: &str) -> Option<String> {
+pub fn redacted_token(token: &str) -> Option<String> {
     let (projects, rest) = token.split_once(':')?;
     let (environment, credential) = rest.split_once('.')?;
     if projects.is_empty() || environment.is_empty() || environment.contains(':') {
