@@ -8,7 +8,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use tokio::time::{Instant, MissedTickBehavior, interval_at};
+use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep};
 use unleash_edge_types::BackgroundTask;
 use unleash_edge_types::headers::UNLEASH_INTERVAL;
 use unleash_edge_types::tokens::redacted_token;
@@ -19,6 +19,7 @@ const DEFAULT_METRICS_INTERVAL_MS: u64 = 60_000;
 const METRICS_BUCKET_SIZE_MS: u64 = 60_000;
 const LONGEST_BUCKET_START_MS: u64 = 3_600_000;
 const WINDOW_LENGTH: Duration = Duration::from_secs(60);
+const WRITER_POLL_INTERVAL: Duration = Duration::from_millis(1);
 
 pub(crate) async fn count_billable_requests(
     State(_current_window): State<CurrentWindow>,
@@ -188,12 +189,26 @@ fn is_base64url(text: &str) -> bool {
 }
 
 #[derive(Clone, Default)]
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) struct CurrentWindow(Arc<ArcSwap<OpenWindow>>);
 
+impl CurrentWindow {
+    pub(crate) async fn swap(&self) -> OpenWindow {
+        let mut old_window = self.0.swap(Arc::new(OpenWindow::default()));
+        loop {
+            match Arc::try_unwrap(old_window) {
+                Ok(window) => return window,
+                Err(still_held) => {
+                    old_window = still_held;
+                    sleep(WRITER_POLL_INTERVAL).await;
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
-#[cfg_attr(not(test), expect(dead_code))]
-struct OpenWindow {
+pub(crate) struct OpenWindow {
+    #[cfg_attr(not(test), expect(dead_code))]
     counts: DashMap<TokenKey, RequestCounts>,
 }
 
@@ -222,13 +237,17 @@ fn count_request(requests: &RequestCounts, request: BillableRequest) {
     };
 }
 
-pub(crate) fn create_usage_sealer_task(mut seal: impl FnMut() + Send + 'static) -> BackgroundTask {
+pub(crate) fn create_usage_sealer_task<F, Fut>(mut seal: F) -> BackgroundTask
+where
+    F: FnMut() -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send,
+{
     Box::pin(async move {
         let mut ticks = interval_at(Instant::now() + WINDOW_LENGTH, WINDOW_LENGTH);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             ticks.tick().await;
-            seal();
+            seal().await;
         }
     })
 }
@@ -244,6 +263,7 @@ mod tests {
     use axum_test::TestServer;
     use http::HeaderValue;
     use test_case::test_case;
+    use tokio::time::timeout;
     use unleash_edge_types::metrics::instance_data::EdgeInstanceData;
 
     #[test_case(None, None ; "missing")]
@@ -635,6 +655,69 @@ mod tests {
             ),
             2
         );
+    }
+
+    #[tokio::test]
+    async fn swap_puts_a_new_window_in_place_of_the_old_one() {
+        let current_window = CurrentWindow::default();
+        let window_before = current_window.0.load_full();
+        let window_before_ptr = Arc::as_ptr(&window_before);
+        drop(window_before);
+
+        current_window.swap().await;
+
+        assert!(!std::ptr::eq(
+            Arc::as_ptr(&current_window.0.load_full()),
+            window_before_ptr
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn swap_waits_until_no_request_holds_the_old_window() {
+        let current_window = CurrentWindow::default();
+        let held_window = current_window.0.load_full();
+        let swap = current_window.swap();
+        tokio::pin!(swap);
+
+        assert!(
+            timeout(Duration::from_secs(1), &mut swap).await.is_err(),
+            "swap returned while a request still held the old window"
+        );
+        assert!(!Arc::ptr_eq(&current_window.0.load_full(), &held_window));
+
+        drop(held_window);
+
+        assert!(
+            timeout(Duration::from_secs(1), &mut swap).await.is_ok(),
+            "swap kept waiting after the old window was released"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sealer_seals_once_every_window_length() {
+        let seals = Arc::new(AtomicU64::new(0));
+        let sealer = tokio::spawn(create_usage_sealer_task({
+            let seals = seals.clone();
+            move || {
+                let seals = seals.clone();
+                async move {
+                    seals.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }));
+        let start = Instant::now();
+        let one_second = Duration::from_secs(1);
+
+        tokio::time::sleep_until(start + WINDOW_LENGTH - one_second).await;
+        assert_eq!(seals.load(Ordering::Relaxed), 0);
+
+        tokio::time::sleep_until(start + WINDOW_LENGTH + one_second).await;
+        assert_eq!(seals.load(Ordering::Relaxed), 1);
+
+        tokio::time::sleep_until(start + WINDOW_LENGTH * 2 + one_second).await;
+        assert_eq!(seals.load(Ordering::Relaxed), 2);
+
+        sealer.abort();
     }
 
     #[tokio::test]

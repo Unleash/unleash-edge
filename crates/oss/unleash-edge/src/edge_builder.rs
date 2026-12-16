@@ -1,4 +1,3 @@
-use crate::middleware::usage::create_usage_sealer_task;
 use crate::{CacheContainer, EdgeInfo, OTEL_INIT, SHOULD_DEFER_VALIDATION};
 use chrono::{Duration, Utc};
 use dashmap::DashMap;
@@ -821,7 +820,6 @@ fn create_edge_mode_background_tasks(
             startup_tokens.clone(),
             metrics_interval_seconds,
         ),
-        create_usage_sealer_task(|| {}),
         create_revalidation_task(&validator, token_revalidation_interval_seconds),
         create_revalidation_of_startup_tokens_task(
             &validator,

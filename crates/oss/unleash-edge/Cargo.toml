@@ -88,5 +88,6 @@ url = { workspace = true }
 ahash = { workspace = true }
 axum-test = { workspace = true }
 test-case = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 tracing-test = { workspace = true }
 serde_json = { workspace = true }

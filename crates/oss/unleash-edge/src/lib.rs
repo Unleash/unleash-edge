@@ -1,5 +1,5 @@
 use crate::edge_builder::{EdgeStateArgs, PersistenceArgs, build_edge_state};
-use crate::middleware::usage::CurrentWindow;
+use crate::middleware::usage::{CurrentWindow, create_usage_sealer_task};
 use crate::offline_builder::build_offline_app_state;
 use ::tracing::info;
 use axum::Router;
@@ -126,9 +126,7 @@ pub async fn configure_server(args: CliArgs) -> EdgeResult<(Router, Vec<Backgrou
     let metrics_middleware =
         PrometheusAxumLayer::new(&args.app_name.clone(), &app_id.clone().to_string());
 
-    let current_window = CurrentWindow::default();
-
-    let (app_state, background_tasks, shutdown_tasks) = match &args.mode {
+    let (app_state, mut background_tasks, shutdown_tasks) = match &args.mode {
         EdgeMode::Edge(edge_args) => {
             let upstream_url = Url::parse(&edge_args.upstream_url)
                 .map_err(|_e| EdgeError::InvalidServerUrl(edge_args.upstream_url.clone()))?;
@@ -210,6 +208,16 @@ pub async fn configure_server(args: CliArgs) -> EdgeResult<(Router, Vec<Backgrou
         }
         _ => unreachable!(),
     };
+
+    let current_window: CurrentWindow = CurrentWindow::default();
+    let sealer_window = current_window.clone();
+    background_tasks.push(create_usage_sealer_task(move || {
+        let sealer_window = sealer_window.clone();
+        async move {
+            // A later increment seals this window instead of dropping it.
+            drop(sealer_window.swap().await);
+        }
+    }));
 
     for task in background_tasks {
         tokio::spawn(task);
