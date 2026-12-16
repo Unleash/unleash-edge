@@ -16,7 +16,7 @@ use unleash_edge_types::{TokenType, TokenValidationStatus};
 pub async fn validate_token(
     app_state: State<AppState>,
     AuthToken(edge_token): AuthToken,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> impl IntoResponse {
     let path = req.uri().path();
@@ -34,6 +34,7 @@ pub async fn validate_token(
             if edge_token.status != TokenValidationStatus::Trusted {
                 register_seen_token(&app_state.metrics_cache, &edge_token);
             }
+            req.extensions_mut().insert(edge_token);
             next.run(req).await
         }
         Err(err) => match err {
@@ -125,8 +126,8 @@ fn check_backend_path(path: &str) -> Result<(), EdgeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::Router;
     use axum::middleware::from_fn_with_state;
+    use axum::{Extension, Router};
     use axum_test::TestServer;
     use std::sync::Arc;
     use tokio::sync::RwLock;
@@ -142,6 +143,68 @@ mod tests {
     use unleash_types::client_features::{ClientFeature, ClientFeatures};
     use unleash_types::client_metrics::ConnectVia;
     use unleash_yggdrasil::{EngineState, UpdateMessage};
+
+    fn app_state(
+        token_cache: Arc<TokenCache>,
+        engine_cache: Arc<EngineCache>,
+        token_validator: Option<TokenValidator>,
+    ) -> AppState {
+        AppState {
+            token_validator: Arc::new(token_validator),
+            token_cache,
+            engine_cache,
+            features_cache: Arc::new(FeatureCache::new(Default::default())),
+            metrics_cache: Arc::new(MetricsCache::default()),
+            hydrator: None,
+            delta_cache_manager: None,
+            auth_headers: AuthHeaders::default(),
+            connect_via: ConnectVia {
+                app_name: "migration-check".into(),
+                instance_id: "test".into(),
+            },
+            edge_instance_data: Arc::new(EdgeInstanceData::new(
+                "migration-check",
+                &ulid::Ulid::generate(),
+                None,
+            )),
+            connected_instances: Arc::new(RwLock::new(vec![])),
+            deny_list: vec![],
+            allow_list: vec![],
+            trust_proxy: false,
+            proxy_trusted_servers: vec![],
+            context_enricher: ContextEnricher::disabled(),
+            license_state: ApplicationLicenseState::new(LicenseState::Valid),
+        }
+    }
+
+    #[tokio::test]
+    async fn hands_the_validated_token_to_the_inner_layers() {
+        let secret = "*:development.backend";
+        let token_cache = Arc::new(TokenCache::new());
+        let mut cached_token: EdgeToken = secret.parse().unwrap();
+        cached_token.token_type = Some(TokenType::Backend);
+        cached_token.status = TokenValidationStatus::Validated;
+        token_cache.insert(secret.into(), cached_token);
+        let app = app_state(token_cache, Arc::new(EngineCache::new()), None);
+        let router = Router::new()
+            .route(
+                "/api/client/features",
+                axum::routing::get(
+                    |Extension(token): Extension<EdgeToken>| async move { token.token },
+                ),
+            )
+            .layer(from_fn_with_state(app.clone(), validate_token))
+            .with_state(app);
+        let server = TestServer::new(router);
+
+        let response = server
+            .get("/api/client/features")
+            .add_header("Authorization", secret)
+            .await;
+
+        response.assert_status_ok();
+        response.assert_text(secret);
+    }
 
     #[tokio::test]
     async fn pretrusted_legacy_secret_authorizes_frontend_and_proxy() {
@@ -186,35 +249,9 @@ mod tests {
                     connection_id: ulid::Ulid::generate(),
                 },
             ));
-            let app = AppState {
-                token_validator: Arc::new(
-                    with_validator
-                        .then(|| TokenValidator::new(upstream, token_cache.clone(), None)),
-                ),
-                token_cache,
-                engine_cache,
-                features_cache: Arc::new(FeatureCache::new(Default::default())),
-                metrics_cache: Arc::new(MetricsCache::default()),
-                hydrator: None,
-                delta_cache_manager: None,
-                auth_headers: AuthHeaders::default(),
-                connect_via: ConnectVia {
-                    app_name: "migration-check".into(),
-                    instance_id: "test".into(),
-                },
-                edge_instance_data: Arc::new(EdgeInstanceData::new(
-                    "migration-check",
-                    &ulid::Ulid::generate(),
-                    None,
-                )),
-                connected_instances: Arc::new(RwLock::new(vec![])),
-                deny_list: vec![],
-                allow_list: vec![],
-                trust_proxy: false,
-                proxy_trusted_servers: vec![],
-                context_enricher: ContextEnricher::disabled(),
-                license_state: ApplicationLicenseState::new(LicenseState::Valid),
-            };
+            let token_validator =
+                with_validator.then(|| TokenValidator::new(upstream, token_cache.clone(), None));
+            let app = app_state(token_cache, engine_cache, token_validator);
             let metrics_cache = app.metrics_cache.clone();
             let router = Router::new()
                 .nest(
