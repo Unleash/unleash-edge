@@ -1,4 +1,5 @@
 use crate::edge_builder::{EdgeStateArgs, PersistenceArgs, build_edge_state};
+use crate::middleware::usage::CurrentWindow;
 use crate::offline_builder::build_offline_app_state;
 use ::tracing::info;
 use axum::Router;
@@ -125,6 +126,8 @@ pub async fn configure_server(args: CliArgs) -> EdgeResult<(Router, Vec<Backgrou
     let metrics_middleware =
         PrometheusAxumLayer::new(&args.app_name.clone(), &app_id.clone().to_string());
 
+    let current_window = CurrentWindow::default();
+
     let (app_state, background_tasks, shutdown_tasks) = match &args.mode {
         EdgeMode::Edge(edge_args) => {
             let upstream_url = Url::parse(&edge_args.upstream_url)
@@ -229,7 +232,10 @@ pub async fn configure_server(args: CliArgs) -> EdgeResult<(Router, Vec<Backgrou
                     app_state.clone(),
                     middleware::consumption::request_consumption,
                 ))
-                .layer(from_fn(middleware::usage::count_billable_requests))
+                .layer(from_fn_with_state(
+                    current_window,
+                    middleware::usage::count_billable_requests,
+                ))
                 .layer(from_fn(middleware::etag::etag_middleware)),
         );
 

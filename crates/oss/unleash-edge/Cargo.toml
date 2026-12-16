@@ -26,6 +26,7 @@ enterprise = [
 
 [dependencies]
 anyhow = { workspace = true }
+arc-swap = { workspace = true }
 aws-config = { workspace = true, optional = true }
 aws-sdk-s3 = { workspace = true, optional = true }
 axum = { workspace = true }
