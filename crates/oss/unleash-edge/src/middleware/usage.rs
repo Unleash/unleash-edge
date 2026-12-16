@@ -1,4 +1,5 @@
 use arc_swap::ArcSwap;
+use axum::Extension;
 use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
@@ -9,9 +10,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep};
-use unleash_edge_types::BackgroundTask;
+use tracing::error;
 use unleash_edge_types::headers::UNLEASH_INTERVAL;
-use unleash_edge_types::tokens::redacted_token;
+use unleash_edge_types::tokens::{EdgeToken, redacted_token};
+use unleash_edge_types::{BackgroundTask, TokenValidationStatus};
 
 const DEFAULT_FEATURES_INTERVAL_MS: u64 = 15_000;
 const FEATURES_BUCKET_SIZE_MS: u64 = 5_000;
@@ -22,7 +24,8 @@ const WINDOW_LENGTH: Duration = Duration::from_secs(60);
 const WRITER_POLL_INTERVAL: Duration = Duration::from_millis(1);
 
 pub(crate) async fn count_billable_requests(
-    State(_current_window): State<CurrentWindow>,
+    State(current_window): State<CurrentWindow>,
+    token: Option<Extension<EdgeToken>>,
     req: Request,
     next: Next,
 ) -> Response {
@@ -31,8 +34,30 @@ pub(crate) async fn count_billable_requests(
 
     let response = next.run(req).await;
 
-    let _billing = RequestBilling::classify(uri.path(), interval_ms, response.status());
+    let RequestBilling::Billable(request) =
+        RequestBilling::classify(uri.path(), interval_ms, response.status())
+    else {
+        return response;
+    };
+    if let Some(key) = billed_token_key(token, uri.path()) {
+        current_window.count(&key, request);
+    }
     response
+}
+
+fn billed_token_key(token: Option<Extension<EdgeToken>>, path: &str) -> Option<TokenKey> {
+    match token {
+        None => {
+            error!(
+                "count_billable_requests found no EdgeToken on a billable request to {path}, \
+                 so it was not counted. validate_token must run outside \
+                 count_billable_requests: check the layer order in lib.rs"
+            );
+            None
+        }
+        Some(Extension(token)) if token.status == TokenValidationStatus::Trusted => None,
+        Some(Extension(token)) => TokenKey::parse(&token.token),
+    }
 }
 
 fn polling_interval_from_headers(headers: &HeaderMap) -> Option<u64> {
@@ -135,13 +160,11 @@ impl IntervalBucket {
 }
 
 #[derive(PartialEq, Eq, Hash, Clone)]
-#[cfg_attr(not(test), expect(dead_code))]
 enum TokenKey {
     V1(String),
     V2(String),
 }
 
-#[cfg_attr(not(test), expect(dead_code))]
 impl TokenKey {
     const V1_SECRET_MIN_LENGTH: usize = 13;
     const V2_SELECTOR_LENGTH: usize = 22;
@@ -182,7 +205,6 @@ impl fmt::Debug for TokenKey {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code))]
 fn is_base64url(text: &str) -> bool {
     text.bytes()
         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
@@ -192,6 +214,10 @@ fn is_base64url(text: &str) -> bool {
 pub(crate) struct CurrentWindow(Arc<ArcSwap<OpenWindow>>);
 
 impl CurrentWindow {
+    fn count(&self, token: &TokenKey, request: BillableRequest) {
+        self.0.load_full().count(token, request);
+    }
+
     pub(crate) async fn swap(&self) -> OpenWindow {
         let mut old_window = self.0.swap(Arc::new(OpenWindow::default()));
         loop {
@@ -208,14 +234,12 @@ impl CurrentWindow {
 
 #[derive(Default)]
 pub(crate) struct OpenWindow {
-    #[cfg_attr(not(test), expect(dead_code))]
     counts: DashMap<TokenKey, RequestCounts>,
 }
 
 type RequestCounts = DashMap<BillableRequest, AtomicU64>;
 
 impl OpenWindow {
-    #[cfg_attr(not(test), expect(dead_code))]
     fn count(&self, token: &TokenKey, request: BillableRequest) {
         match self.counts.get(token) {
             Some(requests) => count_request(&requests, request),
@@ -258,12 +282,13 @@ mod tests {
 
     use axum::Router;
     use axum::http::StatusCode;
-    use axum::middleware::from_fn_with_state;
+    use axum::middleware::{from_fn, from_fn_with_state};
     use axum::routing::get;
     use axum_test::TestServer;
     use http::HeaderValue;
     use test_case::test_case;
     use tokio::time::timeout;
+    use tracing_test::traced_test;
     use unleash_edge_types::metrics::instance_data::EdgeInstanceData;
 
     #[test_case(None, None ; "missing")]
@@ -742,5 +767,203 @@ mod tests {
 
         assert_eq!(response.status_code(), StatusCode::ACCEPTED);
         assert_eq!(response.text(), "handler body");
+    }
+
+    const SELECTOR: &str = "Q2hhbmdlTWVQbGVhc2VYWQ";
+    const OTHER_SELECTOR: &str = "selector_abcdefghijklm";
+
+    fn validated_token(selector: &str) -> EdgeToken {
+        EdgeToken {
+            token: format!("*:development.v2_{selector}_{V2_SECRET}"),
+            status: TokenValidationStatus::Validated,
+            ..EdgeToken::default()
+        }
+    }
+
+    fn server_answering(
+        current_window: &CurrentWindow,
+        token: Option<EdgeToken>,
+        status: StatusCode,
+    ) -> TestServer {
+        let router = Router::new()
+            .fallback(move || async move { (status, "handler body") })
+            .layer(from_fn_with_state(
+                current_window.clone(),
+                count_billable_requests,
+            ))
+            .layer(from_fn(move |mut req: Request, next: Next| {
+                let token = token.clone();
+                async move {
+                    if let Some(token) = token {
+                        req.extensions_mut().insert(token);
+                    }
+                    next.run(req).await
+                }
+            }));
+        TestServer::new(router)
+    }
+
+    fn counted_now(
+        current_window: &CurrentWindow,
+        selector: &str,
+        request: BillableRequest,
+    ) -> u64 {
+        counted(
+            &current_window.0.load(),
+            &TokenKey::V2(selector.into()),
+            request,
+        )
+    }
+
+    fn total_counted_now(current_window: &CurrentWindow) -> u64 {
+        current_window
+            .0
+            .load()
+            .counts
+            .iter()
+            .flat_map(|requests| {
+                requests
+                    .iter()
+                    .map(|count| count.load(Ordering::Relaxed))
+                    .collect::<Vec<_>>()
+            })
+            .sum()
+    }
+
+    fn default_features() -> BillableRequest {
+        BillableRequest::Features(IntervalBucket::for_features(None))
+    }
+
+    #[tokio::test]
+    async fn counts_a_billable_request_under_its_token_key() {
+        let current_window = CurrentWindow::default();
+        let server = server_answering(
+            &current_window,
+            Some(validated_token(SELECTOR)),
+            StatusCode::OK,
+        );
+
+        server.get("/api/client/features").await.assert_status_ok();
+
+        assert_eq!(
+            counted_now(&current_window, SELECTOR, default_features()),
+            1
+        );
+        assert_eq!(total_counted_now(&current_window), 1);
+    }
+
+    #[tokio::test]
+    async fn adds_up_repeated_requests_with_the_same_token() {
+        let current_window = CurrentWindow::default();
+        let server = server_answering(
+            &current_window,
+            Some(validated_token(SELECTOR)),
+            StatusCode::OK,
+        );
+
+        server.get("/api/client/features").await;
+        server.get("/api/client/features").await;
+
+        assert_eq!(
+            counted_now(&current_window, SELECTOR, default_features()),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn counts_different_tokens_apart() {
+        let current_window = CurrentWindow::default();
+        let server = server_answering(
+            &current_window,
+            Some(validated_token(SELECTOR)),
+            StatusCode::OK,
+        );
+        let other_server = server_answering(
+            &current_window,
+            Some(validated_token(OTHER_SELECTOR)),
+            StatusCode::OK,
+        );
+
+        server.get("/api/client/features").await;
+        other_server.get("/api/client/features").await;
+
+        assert_eq!(
+            counted_now(&current_window, SELECTOR, default_features()),
+            1
+        );
+        assert_eq!(
+            counted_now(&current_window, OTHER_SELECTOR, default_features()),
+            1
+        );
+    }
+
+    #[test_case("/api/client/features", StatusCode::UNAUTHORIZED ; "failing status")]
+    #[test_case("/api/client/register", StatusCode::OK ; "path that is not billable")]
+    #[tokio::test]
+    async fn counts_nothing_for_requests_that_are_not_billable(path: &str, status: StatusCode) {
+        let current_window = CurrentWindow::default();
+        let server = server_answering(&current_window, Some(validated_token(SELECTOR)), status);
+
+        server.get(path).await;
+
+        assert_eq!(total_counted_now(&current_window), 0);
+    }
+
+    #[tokio::test]
+    async fn counts_nothing_for_pretrusted_tokens() {
+        let current_window = CurrentWindow::default();
+        let pretrusted = EdgeToken {
+            status: TokenValidationStatus::Trusted,
+            ..validated_token(SELECTOR)
+        };
+        let server = server_answering(&current_window, Some(pretrusted), StatusCode::OK);
+
+        server.get("/api/client/features").await.assert_status_ok();
+
+        assert_eq!(total_counted_now(&current_window), 0);
+    }
+
+    #[tokio::test]
+    async fn counts_nothing_for_tokens_without_a_token_key() {
+        let current_window = CurrentWindow::default();
+        let legacy_proxy_secret = EdgeToken {
+            token: "legacy-proxy-secret".into(),
+            ..validated_token(SELECTOR)
+        };
+        let server = server_answering(&current_window, Some(legacy_proxy_secret), StatusCode::OK);
+
+        server.get("/api/frontend").await.assert_status_ok();
+
+        assert_eq!(total_counted_now(&current_window), 0);
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn reports_the_layer_order_when_a_billable_request_has_no_token() {
+        let current_window = CurrentWindow::default();
+        let server = server_answering(&current_window, None, StatusCode::OK);
+
+        let response = server.get("/api/client/features").await;
+
+        response.assert_status_ok();
+        response.assert_text("handler body");
+        assert_eq!(total_counted_now(&current_window), 0);
+        assert!(logs_contain(
+            "found no EdgeToken on a billable request to /api/client/features"
+        ));
+        assert!(logs_contain(
+            "validate_token must run outside count_billable_requests: check the layer order in lib.rs"
+        ));
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn stays_quiet_when_a_request_without_a_token_is_not_billable() {
+        let current_window = CurrentWindow::default();
+        let server = server_answering(&current_window, None, StatusCode::OK);
+
+        server.get("/api/client/register").await.assert_status_ok();
+
+        assert!(!logs_contain("found no EdgeToken"));
     }
 }
