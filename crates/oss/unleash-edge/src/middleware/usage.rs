@@ -218,7 +218,7 @@ impl CurrentWindow {
         self.0.load_full().count(token, request);
     }
 
-    pub(crate) async fn swap(&self) -> OpenWindow {
+    async fn swap(&self) -> OpenWindow {
         let mut old_window = self.0.swap(Arc::new(OpenWindow::default()));
         loop {
             match Arc::try_unwrap(old_window) {
@@ -261,17 +261,13 @@ fn count_request(requests: &RequestCounts, request: BillableRequest) {
     };
 }
 
-pub(crate) fn create_usage_sealer_task<F, Fut>(mut seal: F) -> BackgroundTask
-where
-    F: FnMut() -> Fut + Send + 'static,
-    Fut: Future<Output = ()> + Send,
-{
+pub(crate) fn create_usage_sealer_task(current_window: CurrentWindow) -> BackgroundTask {
     Box::pin(async move {
         let mut ticks = interval_at(Instant::now() + WINDOW_LENGTH, WINDOW_LENGTH);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             ticks.tick().await;
-            seal().await;
+            current_window.swap().await;
         }
     })
 }
@@ -719,28 +715,28 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn sealer_seals_once_every_window_length() {
-        let seals = Arc::new(AtomicU64::new(0));
-        let sealer = tokio::spawn(create_usage_sealer_task({
-            let seals = seals.clone();
-            move || {
-                let seals = seals.clone();
-                async move {
-                    seals.fetch_add(1, Ordering::Relaxed);
-                }
-            }
-        }));
+    async fn sealer_swaps_the_window_once_every_window_length() {
+        let current_window = CurrentWindow::default();
+        let sealer = tokio::spawn(create_usage_sealer_task(current_window.clone()));
         let start = Instant::now();
         let one_second = Duration::from_secs(1);
+        let first_window = Arc::as_ptr(&current_window.0.load_full());
 
         tokio::time::sleep_until(start + WINDOW_LENGTH - one_second).await;
-        assert_eq!(seals.load(Ordering::Relaxed), 0);
+        assert!(std::ptr::eq(
+            Arc::as_ptr(&current_window.0.load_full()),
+            first_window
+        ));
 
         tokio::time::sleep_until(start + WINDOW_LENGTH + one_second).await;
-        assert_eq!(seals.load(Ordering::Relaxed), 1);
+        let second_window = Arc::as_ptr(&current_window.0.load_full());
+        assert!(!std::ptr::eq(second_window, first_window));
 
         tokio::time::sleep_until(start + WINDOW_LENGTH * 2 + one_second).await;
-        assert_eq!(seals.load(Ordering::Relaxed), 2);
+        assert!(!std::ptr::eq(
+            Arc::as_ptr(&current_window.0.load_full()),
+            second_window
+        ));
 
         sealer.abort();
     }
