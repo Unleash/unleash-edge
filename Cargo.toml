@@ -14,18 +14,16 @@ authors = [
 ]
 description = "Unleash edge is a proxy for Unleash. It can return both evaluated feature toggles as well as the raw data from Unleash's client API"
 edition = "2024"
-homepage = "https://github.com/Unleash/unleash-edge"
 documentation = "https://docs.getunleash.io/reference/unleash-edge"
 license = "MIT"
 repository = "https://github.com/Unleash/unleash-edge"
-rust-version = "1.99.1"
 
 [workspace.dependencies]
 ahash = { version = "0.8.17" }
 anyhow = { version = "1.0.105" }
 async-trait = { version = "0.1.92" }
-aws-config = { version = "1.14.0", features = ["behavior-version-latest"] }
-aws-sdk-s3 = { version = "1.165.0", default-features = false, features = [
+aws-config = { version = "1.15.0", features = ["behavior-version-latest"] }
+aws-sdk-s3 = { version = "1.166.0", default-features = false, features = [
     "behavior-version-latest",
     "sigv4a",
     "http-1x",
@@ -120,11 +118,10 @@ tokio-rustls = { version = "0.26.6" }
 tokio-stream = { version = "0.1.19", features = [ "sync" ] }
 tower = { version = "0.5.3" }
 tower-http = { version = "0.7.1", features = [ "cors", "normalize-path", "trace", "compression-gzip", "compression-zstd", "compression-br", "compression-deflate" ] }
-tracing = { version = "0.1.44" }
+tracing = { version = "0.1.45" }
 tracing-opentelemetry = { version = "0.34.0", features = [ "metrics" ] }
-tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "json"] }
 tracing-test = { version = "0.2.6" }
-traced-test = { version = "1.0.4" }
 ulid = { version = "3.0.0", features = ["serde"] }
 unleash-edge = { path = "./crates/oss/unleash-edge" }
 unleash-edge-appstate = { path = "./crates/oss/unleash-edge-appstate" }
@@ -149,11 +146,10 @@ unleash-edge-request-logger = { path = "./crates/oss/unleash-edge-request-logger
 unleash-edge-streaming = { path = "./crates/enterprise/unleash-edge-streaming" }
 unleash-edge-tracing = { path = "./crates/enterprise/unleash-edge-tracing" }
 unleash-edge-types = { path = "./crates/oss/unleash-edge-types" }
-unleash-types = { version = "0.16.4", features = ["hashes", "openapi"] }
-unleash-yggdrasil = { version = "0.22.0" }
+unleash-types = { version = "0.17.0", features = ["hashes", "openapi"] }
+unleash-yggdrasil = { version = "0.23.0" }
 url = { version = "2.5.9" }
 utoipa = { version = "6.0.0", features = ["chrono", "axum_extras"] }
-utoipauto = { version = "0.3.1" }
 utoipa-swagger-ui = { version = "10.0.2", features = ["axum", "vendored"] }
 
 # The profile that 'dist' will build with
