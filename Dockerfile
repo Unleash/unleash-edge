@@ -1,9 +1,9 @@
-FROM --platform=linux/amd64 docker.io/lukemathwalker/cargo-chef:latest-rust-1.99-slim-bookworm AS amd64-chef
-FROM --platform=linux/arm64 docker.io/lukemathwalker/cargo-chef:latest-rust-1.99-slim-bookworm AS arm64-chef
+FROM --platform=linux/amd64 docker.io/lukemathwalker/cargo-chef:latest-rust-1.100.1-slim-trixie AS amd64-chef
+FROM --platform=linux/arm64 docker.io/lukemathwalker/cargo-chef:latest-rust-1.100.1-slim-trixie AS arm64-chef
 
 # Base image for the build stage. It runs on the build platform: CI builds each image on a runner of
 # its own architecture (native build), and amd64 hosts can also cross-compile the arm64 image.
-FROM --platform=$BUILDPLATFORM docker.io/lukemathwalker/cargo-chef:latest-rust-1.99-slim-bookworm AS chef
+FROM --platform=$BUILDPLATFORM docker.io/lukemathwalker/cargo-chef:latest-rust-1.100.1-slim-trixie AS chef
 WORKDIR /app
 
 # sbom-attest, used to write an SPDX SBOM of the built binary into the image.
@@ -167,7 +167,7 @@ FROM --platform=$BUILDPLATFORM ubuntu:25.04 AS passwdsource
 
 RUN useradd -u 10001 edgeuser
 
-FROM node:24-bookworm-slim AS node-source
+FROM node:24-trixie-slim AS node-source
 
 # Debian package records for the shared libraries copied into the enterprise image below
 # (libdl/libpthread are from libc6, libstdc++ from libstdc++6), in the distroless
