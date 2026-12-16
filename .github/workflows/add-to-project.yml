@@ -8,5 +8,5 @@ on:
 
 jobs:
   add-to-project:
-    uses: Unleash/.github/.github/workflows/add-item-to-project.yml@fix/add-to-project-pull-request
+    uses: Unleash/.github/.github/workflows/add-item-to-project.yml@main
     secrets: inherit
