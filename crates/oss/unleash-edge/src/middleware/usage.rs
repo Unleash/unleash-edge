@@ -263,6 +263,7 @@ mod tests {
     use axum_test::TestServer;
     use http::HeaderValue;
     use test_case::test_case;
+    use tokio::time::timeout;
     use unleash_edge_types::metrics::instance_data::EdgeInstanceData;
 
     #[test_case(None, None ; "missing")]
@@ -669,6 +670,54 @@ mod tests {
             Arc::as_ptr(&current_window.0.load_full()),
             window_before_ptr
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn swap_waits_until_no_request_holds_the_old_window() {
+        let current_window = CurrentWindow::default();
+        let held_window = current_window.0.load_full();
+        let swap = current_window.swap();
+        tokio::pin!(swap);
+
+        assert!(
+            timeout(Duration::from_secs(1), &mut swap).await.is_err(),
+            "swap returned while a request still held the old window"
+        );
+        assert!(!Arc::ptr_eq(&current_window.0.load_full(), &held_window));
+
+        drop(held_window);
+
+        assert!(
+            timeout(Duration::from_secs(1), &mut swap).await.is_ok(),
+            "swap kept waiting after the old window was released"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sealer_seals_once_every_window_length() {
+        let seals = Arc::new(AtomicU64::new(0));
+        let sealer = tokio::spawn(create_usage_sealer_task({
+            let seals = seals.clone();
+            move || {
+                let seals = seals.clone();
+                async move {
+                    seals.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }));
+        let start = Instant::now();
+        let one_second = Duration::from_secs(1);
+
+        tokio::time::sleep_until(start + WINDOW_LENGTH - one_second).await;
+        assert_eq!(seals.load(Ordering::Relaxed), 0);
+
+        tokio::time::sleep_until(start + WINDOW_LENGTH + one_second).await;
+        assert_eq!(seals.load(Ordering::Relaxed), 1);
+
+        tokio::time::sleep_until(start + WINDOW_LENGTH * 2 + one_second).await;
+        assert_eq!(seals.load(Ordering::Relaxed), 2);
+
+        sealer.abort();
     }
 
     #[tokio::test]
