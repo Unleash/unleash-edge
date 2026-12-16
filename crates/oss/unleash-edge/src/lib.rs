@@ -210,14 +210,7 @@ pub async fn configure_server(args: CliArgs) -> EdgeResult<(Router, Vec<Backgrou
     };
 
     let current_window: CurrentWindow = CurrentWindow::default();
-    let sealer_window = current_window.clone();
-    background_tasks.push(create_usage_sealer_task(move || {
-        let sealer_window = sealer_window.clone();
-        async move {
-            // A later increment seals this window instead of dropping it.
-            drop(sealer_window.swap().await);
-        }
-    }));
+    background_tasks.push(create_usage_sealer_task(current_window.clone()));
 
     for task in background_tasks {
         tokio::spawn(task);
