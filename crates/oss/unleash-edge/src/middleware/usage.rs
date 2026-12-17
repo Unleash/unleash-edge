@@ -194,15 +194,22 @@ impl TokenKey {
     }
 }
 
-impl fmt::Debug for TokenKey {
+impl fmt::Display for TokenKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            TokenKey::V1(token) => f
-                .debug_tuple("V1")
-                .field(&redacted_token(token).unwrap_or_else(|| "[redacted]".into()))
-                .finish(),
-            TokenKey::V2(selector) => f.debug_tuple("V2").field(selector).finish(),
+            TokenKey::V1(token) => write!(
+                f,
+                "v1:{}",
+                redacted_token(token).unwrap_or_else(|| "[redacted]".into())
+            ),
+            TokenKey::V2(selector) => write!(f, "v2:{selector}"),
         }
+    }
+}
+
+impl fmt::Debug for TokenKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
     }
 }
 
@@ -537,7 +544,9 @@ mod tests {
 
         let key = TokenKey::parse(&token).expect("a valid v2 token");
 
-        assert!(!format!("{key:?}").contains(V2_SECRET));
+        for shown in [format!("{key}"), format!("{key:?}")] {
+            assert_eq!(shown, "v2:Q2hhbmdlTWVQbGVhc2VYWQ");
+        }
     }
 
     #[test]
@@ -547,9 +556,10 @@ mod tests {
 
         let key = TokenKey::parse(&token).expect("a valid v1 token");
 
-        let debug = format!("{key:?}");
-        assert!(!debug.contains(secret));
-        assert_eq!(debug, r#"V1("*:development.abcdef****uvwxyz")"#);
+        for shown in [format!("{key}"), format!("{key:?}")] {
+            assert!(!shown.contains(secret));
+            assert_eq!(shown, "v1:*:development.abcdef****uvwxyz");
+        }
     }
 
     #[test_case("" ; "empty")]
