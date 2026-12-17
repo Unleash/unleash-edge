@@ -13,6 +13,7 @@ pub struct UnleashUrls {
     pub client_register_app_url: Url,
     pub client_metrics_url: Url,
     pub client_bulk_metrics_url: Url,
+    pub client_usage_url: Url,
     pub edge_api_url: Url,
     pub edge_validate_url: Url,
     pub edge_metrics_url: Url,
@@ -102,6 +103,11 @@ impl UnleashUrls {
             .path_segments_mut()
             .expect("Could not create /api/client/metrics/bulk")
             .push("bulk");
+        let mut client_usage_url = client_api_url.clone();
+        client_usage_url
+            .path_segments_mut()
+            .expect("Could not create /api/client/usage")
+            .push("usage");
         let mut edge_instance_data_url = client_metrics_url.clone();
         edge_instance_data_url
             .path_segments_mut()
@@ -128,6 +134,7 @@ impl UnleashUrls {
             client_features_delta_url,
             client_register_app_url,
             client_bulk_metrics_url,
+            client_usage_url,
             client_metrics_url,
             edge_api_url,
             edge_validate_url,

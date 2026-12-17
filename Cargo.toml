@@ -55,6 +55,7 @@ eventsource-client = { version = "0.18.2", features = [
     "hyper-rustls-native-roots",
 ] }
 eventsource-stream = { version = "0.2.3" }
+flate2 = { version = "1.1.11" }
 futures = { version = "0.3.34" }
 futures-util = { version = "0.3.34" }
 hmac = { version = "0.13.0" }
