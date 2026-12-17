@@ -46,21 +46,6 @@ pub(crate) async fn count_billable_requests(
     response
 }
 
-fn billed_token_key(token: Option<Extension<EdgeToken>>, path: &str) -> Option<TokenKey> {
-    match token {
-        None => {
-            error!(
-                "count_billable_requests found no EdgeToken on a billable request to {path}, \
-                 so it was not counted. validate_token must run outside \
-                 count_billable_requests: check the layer order in lib.rs"
-            );
-            None
-        }
-        Some(Extension(token)) if token.status == TokenValidationStatus::Trusted => None,
-        Some(Extension(token)) => TokenKey::parse(&token.token),
-    }
-}
-
 fn polling_interval_from_headers(headers: &HeaderMap) -> Option<u64> {
     headers
         .get(UNLEASH_INTERVAL)
@@ -157,6 +142,21 @@ impl IntervalBucket {
     #[cfg_attr(not(test), expect(dead_code))]
     fn start_ms(&self) -> u64 {
         self.0
+    }
+}
+
+fn billed_token_key(token: Option<Extension<EdgeToken>>, path: &str) -> Option<TokenKey> {
+    match token {
+        None => {
+            error!(
+                "count_billable_requests found no EdgeToken on a billable request to {path}, \
+                 so it was not counted. validate_token must run outside \
+                 count_billable_requests: check the layer order in lib.rs"
+            );
+            None
+        }
+        Some(Extension(token)) if token.status == TokenValidationStatus::Trusted => None,
+        Some(Extension(token)) => TokenKey::parse(&token.token),
     }
 }
 
