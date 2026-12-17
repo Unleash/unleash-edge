@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep};
 use tracing::error;
+use unleash_edge_cli::EdgeMode;
 use unleash_edge_types::headers::UNLEASH_INTERVAL;
 use unleash_edge_types::tokens::{EdgeToken, redacted_token};
 use unleash_edge_types::{BackgroundTask, TokenValidationStatus};
@@ -261,6 +262,10 @@ fn count_request(requests: &RequestCounts, request: BillableRequest) {
     };
 }
 
+pub(crate) fn usage_reports_enabled(mode: &EdgeMode) -> bool {
+    matches!(mode, EdgeMode::Edge(edge_args) if edge_args.usage_reports)
+}
+
 pub(crate) fn create_usage_sealer_task(current_window: CurrentWindow) -> BackgroundTask {
     Box::pin(async move {
         let mut ticks = interval_at(Instant::now() + WINDOW_LENGTH, WINDOW_LENGTH);
@@ -281,10 +286,12 @@ mod tests {
     use axum::middleware::{from_fn, from_fn_with_state};
     use axum::routing::get;
     use axum_test::TestServer;
+    use clap::Parser;
     use http::HeaderValue;
     use test_case::test_case;
     use tokio::time::timeout;
     use tracing_test::traced_test;
+    use unleash_edge_cli::CliArgs;
     use unleash_edge_types::metrics::instance_data::EdgeInstanceData;
 
     #[test_case(None, None ; "missing")]
@@ -961,5 +968,24 @@ mod tests {
         server.get("/api/client/register").await.assert_status_ok();
 
         assert!(!logs_contain("found no EdgeToken"));
+    }
+
+    fn mode_from(mode_args: &[&str]) -> Result<EdgeMode, clap::Error> {
+        let args = std::iter::once("unleash-edge").chain(mode_args.iter().copied());
+        CliArgs::try_parse_from(args).map(|args| args.mode)
+    }
+
+    #[test_case(&["offline"], false; "offline mode")]
+    #[test_case(&["edge", "-u", "http://localhost:4242"], false; "edge mode without the flag")]
+    #[test_case(&["edge", "-u", "http://localhost:4242", "--usage-reports"], true; "edge mode with the flag")]
+    fn usage_reports_run_only_in_edge_mode_with_the_flag(mode_args: &[&str], expected: bool) {
+        let mode = mode_from(mode_args).unwrap();
+
+        assert_eq!(usage_reports_enabled(&mode), expected);
+    }
+
+    #[test]
+    fn offline_mode_cannot_turn_usage_reports_on() {
+        assert!(mode_from(&["offline", "--usage-reports"]).is_err());
     }
 }

@@ -291,6 +291,10 @@ pub struct EdgeArgs {
     #[clap(long, env, default_value_t = false, hide = true)]
     pub consumption: bool,
 
+    /// If set to true, Edge counts billable requests per token and reports them to upstream's usage endpoint. This is an experimental feature and may change. Changes to this feature may not follow semantic versioning.
+    #[clap(long, env, default_value_t = false, hide = true)]
+    pub usage_reports: bool,
+
     /// Sets the keep-alive timeout for connections from Edge to upstream
     #[clap(long, env, default_value_t = 15)]
     pub client_keepalive_timeout: i64,
@@ -1031,6 +1035,45 @@ mod tests {
         let limits = parse_token_limits(&[]).unwrap();
         assert_eq!(limits.max_token_length, 1024);
         assert_eq!(limits.max_tokens_per_validate, 250);
+    }
+
+    fn parse_usage_reports(extra_args: &[&str]) -> bool {
+        let mut args = vec!["unleash-edge", "edge", "-u", "http://localhost:4242"];
+        args.extend_from_slice(extra_args);
+        let EdgeMode::Edge(args) = CliArgs::parse_from(args).mode else {
+            unreachable!();
+        };
+        args.usage_reports
+    }
+
+    #[test]
+    fn usage_reports_are_off_by_default() {
+        assert!(!parse_usage_reports(&[]));
+    }
+
+    #[test]
+    fn usage_reports_can_be_turned_on_via_cli() {
+        assert!(parse_usage_reports(&["--usage-reports"]));
+    }
+
+    #[test]
+    fn usage_reports_can_be_turned_on_via_environment() {
+        const CHILD_MARKER: &str = "EDGE_TEST_USAGE_REPORTS_ENV";
+        if std::env::var_os(CHILD_MARKER).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::usage_reports_can_be_turned_on_via_environment",
+                ])
+                .env(CHILD_MARKER, "1")
+                .env("USAGE_REPORTS", "true")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            return;
+        }
+
+        assert!(parse_usage_reports(&[]));
     }
 
     #[test]

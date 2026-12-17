@@ -1,5 +1,5 @@
 use crate::edge_builder::{EdgeStateArgs, PersistenceArgs, build_edge_state};
-use crate::middleware::usage::{CurrentWindow, create_usage_sealer_task};
+use crate::middleware::usage::{CurrentWindow, create_usage_sealer_task, usage_reports_enabled};
 use crate::offline_builder::build_offline_app_state;
 use ::tracing::info;
 use axum::Router;
@@ -209,8 +209,10 @@ pub async fn configure_server(args: CliArgs) -> EdgeResult<(Router, Vec<Backgrou
         _ => unreachable!(),
     };
 
-    let current_window: CurrentWindow = CurrentWindow::default();
-    background_tasks.push(create_usage_sealer_task(current_window.clone()));
+    let current_window = usage_reports_enabled(&args.mode).then(CurrentWindow::default);
+    if let Some(current_window) = &current_window {
+        background_tasks.push(create_usage_sealer_task(current_window.clone()));
+    }
 
     for task in background_tasks {
         tokio::spawn(task);
@@ -233,10 +235,9 @@ pub async fn configure_server(args: CliArgs) -> EdgeResult<(Router, Vec<Backgrou
                     app_state.clone(),
                     middleware::consumption::request_consumption,
                 ))
-                .layer(from_fn_with_state(
-                    current_window,
-                    middleware::usage::count_billable_requests,
-                ))
+                .option_layer(current_window.map(|current_window| {
+                    from_fn_with_state(current_window, middleware::usage::count_billable_requests)
+                }))
                 .layer(from_fn(middleware::etag::etag_middleware)),
         );
 
