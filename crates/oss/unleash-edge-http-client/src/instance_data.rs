@@ -198,7 +198,7 @@ pub fn create_send_instance_data_task(
     })
 }
 
-fn find_first_valid_token(token_cache: &TokenCache) -> Option<String> {
+pub fn find_first_valid_token(token_cache: &TokenCache) -> Option<String> {
     token_cache
         .iter()
         .find_map(|t| match (&t.status, &t.token_type) {
