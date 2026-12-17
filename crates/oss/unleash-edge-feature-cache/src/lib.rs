@@ -19,7 +19,9 @@ pub enum UpdateType {
 
 #[derive(Debug, Clone)]
 pub struct FeatureCache {
-    writers: DashMap<String, Arc<Mutex<()>>>,
+    // Only refreshes and evictions acquire these locks. Feature-serving requests
+    // read the cache and engine directly without waiting on a refresh lock.
+    refresh_locks: DashMap<String, Arc<Mutex<()>>>,
     features: DashMap<String, ClientFeatures>,
     update_sender: broadcast::Sender<UpdateType>,
 }
@@ -31,18 +33,19 @@ impl FeatureCache {
         }
         let (tx, _rx) = tokio::sync::broadcast::channel::<UpdateType>(16);
         Self {
-            writers: DashMap::new(),
+            refresh_locks: DashMap::new(),
             features,
             update_sender: tx,
         }
     }
 
-    // Serialize refreshes through engine installation and metric publication.
-    // Readers never take this lock.
+    /// Hold this guard from the first cache mutation through the engine update
+    /// and metric publication. Otherwise a concurrent refresh for the same
+    /// environment could replace the snapshot before we fingerprint it.
     pub async fn lock_refresh(&self, token: &EdgeToken) -> OwnedMutexGuard<()> {
         let environment = token.environment.as_deref().unwrap_or("*");
         let lock = self
-            .writers
+            .refresh_locks
             .entry(environment.to_owned())
             .or_default()
             .clone();

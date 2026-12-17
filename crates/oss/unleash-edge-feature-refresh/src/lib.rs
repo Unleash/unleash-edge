@@ -348,7 +348,7 @@ impl FeatureRefresher {
     ) {
         debug!("Got updated client features. Updating features with {etag:?}");
         let key = cache_key(refresh_token);
-        let _writer = self.features_cache.lock_refresh(refresh_token).await;
+        let _refresh_guard = self.features_cache.lock_refresh(refresh_token).await;
         let revision_id = features.meta.as_ref().and_then(|m| m.revision_id);
         if let (Some(revision_id), Some(env)) = (revision_id, refresh_token.environment.as_ref()) {
             POLLING_REVISION_ID
@@ -468,7 +468,7 @@ impl FeatureRefresher {
                                 }) {
                                     let cache_key = cache_key(&refresh.token);
                                     // No tokens left that access the environment of our current refresh. Deleting client features and engine cache
-                                    let _writer =
+                                    let _refresh_guard =
                                         self.features_cache.lock_refresh(&refresh.token).await;
                                     self.features_cache.remove(&cache_key);
                                     self.engine_cache.remove(&cache_key);

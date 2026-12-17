@@ -407,7 +407,7 @@ impl DeltaRefresher {
         );
 
         let key: String = cache_key(refresh_token);
-        let _writer = self.features_cache.lock_refresh(refresh_token).await;
+        let _refresh_guard = self.features_cache.lock_refresh(refresh_token).await;
         let max_event_id = self.features_cache.apply_delta(key.clone(), &delta);
 
         if !self.delta_cache_manager.contains(&key)
@@ -611,7 +611,7 @@ impl DeltaRefresher {
                                 }) {
                                     let cache_key = cache_key(&refresh.token);
                                     // No tokens left that access the environment of our current refresh. Deleting client features and engine cache
-                                    let _writer =
+                                    let _refresh_guard =
                                         self.features_cache.lock_refresh(&refresh.token).await;
                                     self.features_cache.remove(&cache_key);
                                     self.engine_cache.remove(&cache_key);
