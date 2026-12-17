@@ -1,6 +1,6 @@
 use crate::refresh_metrics::{
-    DELTA_SOURCE, initialize_feature_refresh_metrics, observe_feature_refresh_error,
-    observe_feature_state_warnings, observe_last_applied_revision_id,
+    DELTA_SOURCE, forget_applied_state, initialize_feature_refresh_metrics, observe_applied_state,
+    observe_feature_refresh_error, observe_feature_state_warnings,
 };
 use crate::{TokenRefreshSet, TokenRefreshStatus, client_application_from_token_and_name};
 use anyhow::Context;
@@ -407,7 +407,8 @@ impl DeltaRefresher {
         );
 
         let key: String = cache_key(refresh_token);
-        self.features_cache.apply_delta(key.clone(), &delta);
+        let _writer = self.features_cache.lock_refresh(refresh_token).await;
+        let max_event_id = self.features_cache.apply_delta(key.clone(), &delta);
 
         if !self.delta_cache_manager.contains(&key)
             && let Some(delta_cache) = DeltaCache::from_events(&delta.events, DELTA_CACHE_LIMIT)
@@ -422,12 +423,6 @@ impl DeltaRefresher {
                 "Warning: No hydrationEvent found in delta.events, but cache empty for environment"
             );
         }
-        let max_event_id = delta
-            .events
-            .iter()
-            .map(|e| e.get_event_id())
-            .max()
-            .map(|e| e as usize);
         if let (Some(max), Some(env)) = (max_event_id, refresh_token.environment.as_ref()) {
             DELTA_REVISION_ID
                 .with_label_values(&[env, &refresh_token.projects.join(",")])
@@ -482,8 +477,10 @@ impl DeltaRefresher {
                 };
                 new_state
             });
-        if let (Some(max), Some(env)) = (max_event_id, refresh_token.environment.as_deref()) {
-            observe_last_applied_revision_id(env, max);
+        if max_event_id.is_some()
+            && let Some(state) = self.features_cache.get(&key)
+        {
+            observe_applied_state(refresh_token.environment.as_deref().unwrap_or("*"), &state);
         }
     }
 
@@ -614,8 +611,13 @@ impl DeltaRefresher {
                                 }) {
                                     let cache_key = cache_key(&refresh.token);
                                     // No tokens left that access the environment of our current refresh. Deleting client features and engine cache
+                                    let _writer =
+                                        self.features_cache.lock_refresh(&refresh.token).await;
                                     self.features_cache.remove(&cache_key);
                                     self.engine_cache.remove(&cache_key);
+                                    forget_applied_state(
+                                        refresh.token.environment.as_deref().unwrap_or("*"),
+                                    );
                                 }
                             }
                             FeatureError::NotFound => {
@@ -750,6 +752,10 @@ mod tests {
             edge_instance_data: Arc::new(edge_instance_data_for_delta_refresher_test()),
         });
         let mut delta_features = ClientFeatures::create_from_delta(&revision(1));
+        delta_features.meta = Some(unleash_types::client_features::Meta {
+            revision_id: Some(1),
+            ..Default::default()
+        });
         let token =
             EdgeToken::try_from("*:development.abcdefghijklmnopqrstuvwxyz".to_string()).unwrap();
         delta_refresher
@@ -775,6 +781,7 @@ mod tests {
             .value()
             .clone();
         delta_features.apply_delta(&revision(2));
+        delta_features.meta.as_mut().unwrap().revision_id = Some(2);
         assert_eq!(refreshed_features, delta_features);
     }
 
@@ -854,7 +861,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn applied_revision_waits_for_engine_update() {
-        use crate::refresh_metrics::{last_applied_revision_id, observe_last_applied_revision_id};
+        use crate::refresh_metrics::{applied_metrics, observe_applied_state};
 
         let (refresher, tokens) =
             build_delta_refresher_for_stream_test(Url::parse("http://localhost").unwrap());
@@ -864,10 +871,20 @@ mod tests {
         refresher
             .engine_cache
             .insert(cache_key(&token), EngineState::default());
-        observe_last_applied_revision_id(environment, 1);
+        observe_applied_state(
+            environment,
+            &unleash_types::client_features::ClientFeatures {
+                meta: Some(unleash_types::client_features::Meta {
+                    revision_id: Some(1),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
 
         // Hold the engine shard while the worker processes the received revision.
         // It must continue reporting the old revision until the engine can change.
+        let before = applied_metrics(environment);
         let engine = refresher.engine_cache.get(&cache_key(&token)).unwrap();
         let worker_refresher = refresher.clone();
         let worker_token = token.clone();
@@ -885,12 +902,15 @@ mod tests {
             }
         })
         .await;
-        let revision_while_blocked = last_applied_revision_id(environment);
+        let while_blocked = applied_metrics(environment);
         drop(engine);
         worker.await.unwrap();
         received.expect("refresh should reach the engine update");
-        assert_eq!(revision_while_blocked, 1);
-        assert_eq!(last_applied_revision_id(environment), 2);
+        assert_eq!(before.0, 1);
+        assert_eq!(while_blocked, before);
+        let after = applied_metrics(environment);
+        assert_eq!(after.0, 2);
+        assert_ne!(after.1, before.1);
         assert_eq!(
             refresher
                 .engine_cache

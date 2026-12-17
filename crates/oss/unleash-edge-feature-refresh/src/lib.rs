@@ -7,8 +7,8 @@ pub mod refresh_metrics;
 
 use crate::delta_refresh::DeltaRefresher;
 use crate::refresh_metrics::{
-    FULL_SOURCE, initialize_feature_refresh_metrics, observe_feature_state_warnings,
-    observe_last_applied_revision_id,
+    FULL_SOURCE, forget_applied_state, initialize_feature_refresh_metrics, observe_applied_state,
+    observe_feature_state_warnings,
 };
 use chrono::{TimeDelta, Utc};
 use dashmap::DashMap;
@@ -348,6 +348,7 @@ impl FeatureRefresher {
     ) {
         debug!("Got updated client features. Updating features with {etag:?}");
         let key = cache_key(refresh_token);
+        let _writer = self.features_cache.lock_refresh(refresh_token).await;
         let revision_id = features.meta.as_ref().and_then(|m| m.revision_id);
         if let (Some(revision_id), Some(env)) = (revision_id, refresh_token.environment.as_ref()) {
             POLLING_REVISION_ID
@@ -406,9 +407,8 @@ impl FeatureRefresher {
                 };
                 new_state
             });
-        if let (Some(revision_id), Some(env)) = (revision_id, refresh_token.environment.as_deref())
-        {
-            observe_last_applied_revision_id(env, revision_id);
+        if let Some(state) = self.features_cache.get(&key) {
+            observe_applied_state(refresh_token.environment.as_deref().unwrap_or("*"), &state);
         }
     }
 
@@ -468,8 +468,13 @@ impl FeatureRefresher {
                                 }) {
                                     let cache_key = cache_key(&refresh.token);
                                     // No tokens left that access the environment of our current refresh. Deleting client features and engine cache
+                                    let _writer =
+                                        self.features_cache.lock_refresh(&refresh.token).await;
                                     self.features_cache.remove(&cache_key);
                                     self.engine_cache.remove(&cache_key);
+                                    forget_applied_state(
+                                        refresh.token.environment.as_deref().unwrap_or("*"),
+                                    );
                                 }
                             }
                             FeatureError::NotFound => {
@@ -624,7 +629,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn full_applied_revision_waits_for_engine_update() {
-        use crate::refresh_metrics::{last_applied_revision_id, observe_last_applied_revision_id};
+        use crate::refresh_metrics::{applied_metrics, observe_applied_state};
 
         let refresher = Arc::new(FeatureRefresher::default());
         let token = EdgeToken::try_from("*:full-revision-order-test.secret".to_string()).unwrap();
@@ -635,7 +640,16 @@ mod tests {
         refresher
             .engine_cache
             .insert(cache_key(&token), EngineState::default());
-        observe_last_applied_revision_id(environment, 1);
+        observe_applied_state(
+            environment,
+            &unleash_types::client_features::ClientFeatures {
+                meta: Some(unleash_types::client_features::Meta {
+                    revision_id: Some(1),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
         let features = ClientFeatures {
             meta: Some(unleash_types::client_features::Meta {
                 revision_id: Some(2),
@@ -643,6 +657,7 @@ mod tests {
             }),
             ..Default::default()
         };
+        let before = applied_metrics(environment);
         let engine = refresher.engine_cache.get(&cache_key(&token)).unwrap();
         let worker_refresher = refresher.clone();
         let worker_token = token.clone();
@@ -666,12 +681,15 @@ mod tests {
             }
         })
         .await;
-        let revision_while_blocked = last_applied_revision_id(environment);
+        let while_blocked = applied_metrics(environment);
         drop(engine);
         worker.await.unwrap();
         received.expect("refresh should reach the engine update");
-        assert_eq!(revision_while_blocked, 1);
-        assert_eq!(last_applied_revision_id(environment), 2);
+        assert_eq!(before.0, 1);
+        assert_eq!(while_blocked, before);
+        let after = applied_metrics(environment);
+        assert_eq!(after.0, 2);
+        assert_eq!(after.1, before.1);
     }
 
     #[tokio::test]

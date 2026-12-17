@@ -50,7 +50,8 @@ pub fn filter_client_features(
     let features = filter_features(feature_cache, filters);
 
     ClientFeatures {
-        segments: filter_segments(&features, feature_cache.segments.as_deref()),
+        segments: referenced_segments(&features, feature_cache.segments.as_deref())
+            .map(|segments| segments.cloned().collect()),
         features,
         query: feature_cache.query.clone(),
         version: feature_cache.version,
@@ -58,10 +59,11 @@ pub fn filter_client_features(
     }
 }
 
-fn filter_segments(
+/// Preserve cache order for both client responses and the environment fingerprint.
+pub fn referenced_segments<'a>(
     features: &[ClientFeature],
-    segments: Option<&[Segment]>,
-) -> Option<Vec<Segment>> {
+    segments: Option<&'a [Segment]>,
+) -> Option<impl Iterator<Item = &'a Segment> + use<'a>> {
     let segments = segments?;
 
     let mut required = std::collections::HashSet::new();
@@ -84,13 +86,7 @@ fn filter_segments(
         return None;
     }
 
-    let out: Vec<Segment> = segments
-        .iter()
-        .filter(|s| required.contains(&s.id))
-        .cloned()
-        .collect();
-
-    Some(out)
+    Some(segments.iter().filter(move |s| required.contains(&s.id)))
 }
 
 pub fn name_prefix_filter(name_prefix: String) -> FeatureFilter {
