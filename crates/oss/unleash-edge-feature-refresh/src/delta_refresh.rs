@@ -478,9 +478,12 @@ impl DeltaRefresher {
                 new_state
             });
         if max_event_id.is_some()
-            && let Some(state) = self.features_cache.get(&key)
+            && let Some(environment_state) = self.features_cache.get(&key)
         {
-            observe_applied_state(refresh_token.environment.as_deref().unwrap_or("*"), &state);
+            observe_applied_state(
+                refresh_token.environment.as_deref().unwrap_or("*"),
+                &environment_state,
+            );
         }
     }
 

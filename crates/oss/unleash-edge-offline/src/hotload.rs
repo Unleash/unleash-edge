@@ -73,8 +73,11 @@ pub fn load_offline_engine_cache(
     let engine = EngineState::default();
     let warnings = engine.take_state(UpdateMessage::FullResponse(client_features));
     engine_cache.insert(cache_key(edge_token), engine);
-    if let Some(state) = features_cache.get(&cache_key(edge_token)) {
-        observe_applied_state(edge_token.environment.as_deref().unwrap_or("*"), &state);
+    if let Some(environment_state) = features_cache.get(&cache_key(edge_token)) {
+        observe_applied_state(
+            edge_token.environment.as_deref().unwrap_or("*"),
+            &environment_state,
+        );
     }
     if let Some(warnings) = warnings {
         observe_feature_state_warnings(

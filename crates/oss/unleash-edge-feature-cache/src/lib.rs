@@ -28,8 +28,8 @@ pub struct FeatureCache {
 
 impl FeatureCache {
     pub fn new(features: DashMap<String, ClientFeatures>) -> Self {
-        for mut state in features.iter_mut() {
-            sort_for_serving(&mut state);
+        for mut environment_state in features.iter_mut() {
+            sort_for_serving(&mut environment_state);
         }
         let (tx, _rx) = tokio::sync::broadcast::channel::<UpdateType>(16);
         Self {
@@ -63,11 +63,15 @@ impl FeatureCache {
         self.features.get(key)
     }
 
-    pub fn insert(&self, key: String, mut features: ClientFeatures) -> Option<ClientFeatures> {
-        sort_for_serving(&mut features);
-        let v = self.features.insert(key.clone(), features);
+    pub fn insert(
+        &self,
+        key: String,
+        mut environment_state: ClientFeatures,
+    ) -> Option<ClientFeatures> {
+        sort_for_serving(&mut environment_state);
+        let previous_state = self.features.insert(key.clone(), environment_state);
         self.send_full_update(key);
-        v
+        previous_state
     }
 
     pub fn send_full_update(&self, cache_key: String) {
@@ -75,26 +79,26 @@ impl FeatureCache {
     }
 
     pub fn remove(&self, key: &str) -> Option<(String, ClientFeatures)> {
-        let v = self.features.remove(key);
+        let removed_entry = self.features.remove(key);
         self.send_full_update(key.to_string());
-        v
+        removed_entry
     }
 
     pub fn keep_wanted_environments(&self, wanted: &HashSet<String>) {
         self.features.retain(|k, _| wanted.contains(k));
     }
 
-    pub fn modify(&self, key: String, token: &EdgeToken, features: ClientFeatures) {
-        let mut state = self
+    pub fn modify(&self, key: String, token: &EdgeToken, incoming_features: ClientFeatures) {
+        let mut environment_state = self
             .features
             .entry(key.clone())
             .and_modify(|existing_features| {
-                let updated = update_client_features(token, existing_features, &features);
-                *existing_features = updated;
+                *existing_features =
+                    update_client_features(token, existing_features, &incoming_features);
             })
-            .or_insert(features);
-        sort_for_serving(&mut state);
-        drop(state);
+            .or_insert(incoming_features);
+        sort_for_serving(&mut environment_state);
+        drop(environment_state);
         self.send_full_update(key);
     }
 
@@ -105,11 +109,11 @@ impl FeatureCache {
             .map(|event| event.get_event_id() as usize)
             .max();
         {
-            let mut state = self.features.entry(key.clone()).or_default();
-            state.apply_delta(delta);
+            let mut environment_state = self.features.entry(key.clone()).or_default();
+            environment_state.apply_delta(delta);
             // Persist the revision with the snapshot. Replay cursors are saved separately.
             if revision_id.is_some() {
-                state.meta = Some(unleash_types::client_features::Meta {
+                environment_state.meta = Some(unleash_types::client_features::Meta {
                     revision_id,
                     ..Default::default()
                 });
@@ -136,9 +140,9 @@ impl Default for FeatureCache {
 
 // Match ClientFeatures::apply_delta so full responses and restored snapshots
 // produce the same client JSON regardless of upstream insertion order.
-fn sort_for_serving(state: &mut ClientFeatures) {
-    state.features.sort();
-    if let Some(segments) = &mut state.segments {
+fn sort_for_serving(environment_state: &mut ClientFeatures) {
+    environment_state.features.sort();
+    if let Some(segments) = &mut environment_state.segments {
         segments.sort();
     }
 }

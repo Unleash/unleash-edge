@@ -71,7 +71,7 @@ impl Collector for AppliedState {
 
 static APPLIED: LazyLock<AppliedState> = LazyLock::new(|| {
     let gauge = |name, help| IntGaugeVec::new(Opts::new(name, help), &[ENVIRONMENT_LABEL]).unwrap();
-    let state = AppliedState {
+    let collector = AppliedState {
         lock: Arc::default(),
         revision: gauge(
             "edge_last_applied_revision_id",
@@ -82,25 +82,28 @@ static APPLIED: LazyLock<AppliedState> = LazyLock::new(|| {
             "First 52 bits of SHA-256 of cached features and referenced segments",
         ),
     };
-    prometheus::register(Box::new(state.clone())).unwrap();
-    state
+    prometheus::register(Box::new(collector.clone())).unwrap();
+    collector
 });
 
-fn fingerprint(state: &ClientFeatures) -> i64 {
+fn fingerprint(environment_state: &ClientFeatures) -> i64 {
     // Follow client response order without sorting or cloning the cache. Frame each
     // record with a newline (escaped inside JSON strings) and reuse its buffer.
     let mut hash = Sha256::new();
     let mut buffer = Vec::new();
-    for feature in &state.features {
+    for feature in &environment_state.features {
         buffer.clear();
         serde_json::to_writer(&mut buffer, feature).unwrap();
         hash.update(&buffer);
         hash.update(b"\n");
     }
     hash.update(b"\n");
-    for segment in referenced_segments(&state.features, state.segments.as_deref())
-        .into_iter()
-        .flatten()
+    for segment in referenced_segments(
+        &environment_state.features,
+        environment_state.segments.as_deref(),
+    )
+    .into_iter()
+    .flatten()
     {
         buffer.clear();
         serde_json::to_writer(&mut buffer, segment).unwrap();
@@ -124,18 +127,22 @@ pub fn observe_feature_refresh_error(environment: &str, kind: &str) {
         .inc();
 }
 
-pub fn observe_applied_state(environment: &str, state: &ClientFeatures) {
-    let value = fingerprint(state);
+pub fn observe_applied_state(environment: &str, environment_state: &ClientFeatures) {
+    let fingerprint_value = fingerprint(environment_state);
     let _guard = APPLIED.lock.lock().unwrap();
     APPLIED
         .fingerprint
         .with_label_values(&[environment])
-        .set(value);
-    if let Some(id) = state.meta.as_ref().and_then(|meta| meta.revision_id) {
+        .set(fingerprint_value);
+    if let Some(revision_id) = environment_state
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.revision_id)
+    {
         APPLIED
             .revision
             .with_label_values(&[environment])
-            .set(i64::try_from(id).unwrap_or(i64::MAX));
+            .set(i64::try_from(revision_id).unwrap_or(i64::MAX));
     } else {
         let _ = APPLIED.revision.remove_label_values(&[environment]);
     }
