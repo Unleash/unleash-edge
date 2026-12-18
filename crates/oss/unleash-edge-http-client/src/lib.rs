@@ -3,6 +3,8 @@ use ahash::HashMap;
 use axum::http::{HeaderName, StatusCode};
 use chrono::{Duration, Utc};
 use etag::EntityTag;
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use lazy_static::lazy_static;
 use p12_keystore::Pkcs12ImportPolicy;
 use prometheus::{HistogramVec, IntGaugeVec, Opts, register_histogram_vec, register_int_gauge_vec};
@@ -36,6 +38,8 @@ use unleash_edge_types::{
 use unleash_types::client_features::{ClientFeatures, ClientFeaturesDelta};
 use unleash_types::client_metrics::ClientApplication;
 use url::Url;
+
+const USAGE_REPORTS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub mod instance_data;
 pub mod tls;
@@ -704,6 +708,32 @@ impl UnleashClient {
         }
     }
 
+    #[instrument(skip(self, reports, token))]
+    pub async fn send_usage_reports(
+        &self,
+        reports: &impl Serialize,
+        token: &str,
+    ) -> EdgeResult<()> {
+        let response = self
+            .backing_client
+            .post(self.urls.client_usage_url.to_string())
+            .headers(self.header_map(Some(token.into())))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CONTENT_ENCODING, "gzip")
+            .timeout(USAGE_REPORTS_TIMEOUT)
+            .body(gzip_json(reports)?)
+            .send()
+            .await
+            .map_err(|e| {
+                EdgeError::EdgeMetricsError(format!("Failed to send usage reports: {e:?}"))
+            })?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(EdgeMetricsRequestError(response.status(), None))
+        }
+    }
+
     #[tracing::instrument(skip(self, instance_data, token))]
     pub async fn post_edge_observability_data(
         &self,
@@ -833,5 +863,97 @@ impl UnleashClient {
                 ))
             }
         }
+    }
+}
+
+fn gzip_json(body: &impl Serialize) -> EdgeResult<Vec<u8>> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    serde_json::to_writer(&mut encoder, body).map_err(|e| {
+        EdgeError::EdgeMetricsError(format!("Failed to serialize usage reports: {e}"))
+    })?;
+    encoder
+        .finish()
+        .map_err(|e| EdgeError::EdgeMetricsError(format!("Failed to gzip usage reports: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Bytes;
+    use axum::extract::State;
+    use flate2::read::GzDecoder;
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+
+    type ReceivedPost = Arc<Mutex<Option<(HeaderMap, Bytes)>>>;
+
+    fn upstream_recording_usage_posts(status: StatusCode) -> (axum_test::TestServer, ReceivedPost) {
+        let received = ReceivedPost::default();
+        let router =
+            axum::Router::new()
+                .route(
+                    "/api/client/usage",
+                    axum::routing::post(
+                        move |State(received): State<ReceivedPost>,
+                              headers: HeaderMap,
+                              body: Bytes| async move {
+                            *received.lock().unwrap() = Some((headers, body));
+                            status
+                        },
+                    ),
+                )
+                .with_state(received.clone());
+        let upstream = axum_test::TestServer::builder()
+            .http_transport()
+            .build(router);
+        (upstream, received)
+    }
+
+    fn client_for(upstream: &axum_test::TestServer) -> UnleashClient {
+        let url = upstream.server_url("/").expect("Failed to build url");
+        UnleashClient::from_url_with_backing_client(
+            url,
+            "Authorization".to_string(),
+            Client::new(),
+            ClientMetaInformation::default(),
+        )
+    }
+
+    fn gunzip_json(body: &[u8]) -> Value {
+        serde_json::from_reader(GzDecoder::new(body)).expect("Body is not gzipped JSON")
+    }
+
+    #[tokio::test]
+    async fn posts_usage_reports_gzipped_with_the_token() {
+        let (upstream, received) = upstream_recording_usage_posts(StatusCode::OK);
+        let reports = json!({"reports": [{"report": {"seq": 0}, "via": []}]});
+
+        client_for(&upstream)
+            .send_usage_reports(&reports, "*:development.backend-token")
+            .await
+            .expect("Failed to send usage reports");
+
+        let (headers, body) = received.lock().unwrap().take().expect("Nothing was posted");
+        assert_eq!(headers["authorization"], "*:development.backend-token");
+        assert_eq!(headers["content-encoding"], "gzip");
+        assert_eq!(headers["content-type"], "application/json");
+        assert_eq!(gunzip_json(&body), reports);
+    }
+
+    #[tokio::test]
+    async fn fails_when_upstream_does_not_accept_usage_reports() {
+        let (upstream, _) = upstream_recording_usage_posts(StatusCode::NOT_FOUND);
+
+        let result = client_for(&upstream)
+            .send_usage_reports(&json!({"reports": []}), "*:development.backend-token")
+            .await;
+
+        assert!(
+            matches!(
+                result,
+                Err(EdgeMetricsRequestError(StatusCode::NOT_FOUND, None))
+            ),
+            "expected the 404 to come back as an error, got {result:?}"
+        );
     }
 }
