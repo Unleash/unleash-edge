@@ -179,7 +179,6 @@ impl TokenKey {
     const V2_SECRET_LENGTH: usize = 43;
     const PRETRUSTED_KEY: &str = "v1:trusted";
 
-    // Pre-trusted tokens may not conform to neither V1 or V2 formats, hence the edge case to parse them.
     fn parse(edge_token: &EdgeToken) -> Option<Self> {
         match edge_token.status {
             TokenValidationStatus::Trusted => Some(TokenKey::Pretrusted),
