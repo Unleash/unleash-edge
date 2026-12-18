@@ -170,27 +170,22 @@ fn billed_token_key(token: Option<Extension<EdgeToken>>, path: &str) -> Option<T
 enum TokenKey {
     V1(String),
     V2(String),
+    Pretrusted,
 }
 
 impl TokenKey {
     const V1_SECRET_MIN_LENGTH: usize = 13;
     const V2_SELECTOR_LENGTH: usize = 22;
     const V2_SECRET_LENGTH: usize = 43;
-    const V1_KEY_MAX_LENGTH: usize = 512;
+    const PRETRUSTED_KEY: &str = "v1:trusted";
 
     // Pre-trusted tokens may not conform to neither V1 or V2 formats, hence the edge case to parse them.
     fn parse(edge_token: &EdgeToken) -> Option<Self> {
-        let token = edge_token.token.as_str();
-        let unleash_token_key = Self::parse_unleash_token(token);
         match edge_token.status {
-            TokenValidationStatus::Trusted => unleash_token_key.or_else(|| {
-                let accepted_upstream = (1..=Self::V1_KEY_MAX_LENGTH).contains(&token.len())
-                    && !token.contains(char::is_whitespace);
-                accepted_upstream.then(|| TokenKey::V1(token.to_owned()))
-            }),
+            TokenValidationStatus::Trusted => Some(TokenKey::Pretrusted),
             TokenValidationStatus::Validated
             | TokenValidationStatus::Unknown
-            | TokenValidationStatus::Invalid => unleash_token_key,
+            | TokenValidationStatus::Invalid => Self::parse_unleash_token(&edge_token.token),
         }
     }
 
@@ -222,6 +217,7 @@ impl Serialize for TokenKey {
         match self {
             TokenKey::V1(token) => serializer.collect_str(&format_args!("v1:{token}")),
             TokenKey::V2(selector) => serializer.collect_str(&format_args!("v2:{selector}")),
+            TokenKey::Pretrusted => serializer.collect_str(Self::PRETRUSTED_KEY),
         }
     }
 }
@@ -235,6 +231,7 @@ impl fmt::Display for TokenKey {
                 redacted_token(token).unwrap_or_else(|| "[redacted]".into())
             ),
             TokenKey::V2(selector) => write!(f, "v2:{selector}"),
+            TokenKey::Pretrusted => f.write_str(Self::PRETRUSTED_KEY),
         }
     }
 }
@@ -1190,6 +1187,7 @@ mod tests {
         count_times(&window, &v2, BillableRequest::Frontend, 5);
         count_times(&window, &v2, BillableRequest::StreamingConnection, 1);
         count_times(&window, &v1, BillableRequest::Frontend, 6);
+        count_times(&window, &TokenKey::Pretrusted, BillableRequest::Frontend, 7);
 
         let report = Reporter::new(edge_id(), Hosting::SelfHosted).report(sealed_between(
             1_764_064_800_000,
@@ -1213,6 +1211,9 @@ mod tests {
                     },
                     "v1:aproject:development.5c806b5320c88cf27e81f3e9b97dab298a77d5879316e3c2d806206b": {
                         "frontend": 6
+                    },
+                    "v1:trusted": {
+                        "frontend": 7
                     }
                 }
             })
@@ -1453,11 +1454,12 @@ mod tests {
         }
     }
 
-    async fn counted_for_pretrusted(token: &str) -> Vec<(TokenKey, u64)> {
+    async fn counted_for_pretrusted(tokens: &[&str]) -> Vec<(TokenKey, u64)> {
         let current_window = CurrentWindow::default();
-        let server = server_answering(&current_window, Some(pretrusted(token)), StatusCode::OK);
-
-        server.get("/api/frontend").await.assert_status_ok();
+        for token in tokens {
+            let server = server_answering(&current_window, Some(pretrusted(token)), StatusCode::OK);
+            server.get("/api/frontend").await.assert_status_ok();
+        }
 
         let counts = &current_window.0.load().counts;
         counts
@@ -1470,40 +1472,35 @@ mod tests {
             .collect()
     }
 
+    #[test_case("*:development.v2_Q2hhbmdlTWVQbGVhc2VYWQ_abcdefghijklmnopqrstuvwxyz0123456789-_ABCDE" ; "v2 token")]
+    #[test_case(V1_TOKEN ; "well formed v1 token")]
+    #[test_case("secret-123" ; "legacy secret")]
+    #[test_case("*:development.pretrusted" ; "short v1 secret")]
+    #[test_case("has a space" ; "secret with a space")]
+    #[test_case("" ; "empty secret")]
     #[tokio::test]
-    async fn counts_a_pretrusted_v2_token_under_its_selector() {
-        let token = validated_token(SELECTOR).token;
-
+    async fn counts_every_pretrusted_token_under_the_shared_key(token: &str) {
         assert_eq!(
-            counted_for_pretrusted(&token).await,
-            vec![(TokenKey::V2(SELECTOR.into()), 1)]
+            counted_for_pretrusted(&[token]).await,
+            vec![(TokenKey::Pretrusted, 1)]
         );
     }
 
-    #[test_case("secret-123" ; "legacy secret")]
-    #[test_case("*:development.pretrusted" ; "short v1 secret")]
-    #[test_case(V1_TOKEN ; "well formed v1 token")]
     #[tokio::test]
-    async fn counts_a_pretrusted_token_under_the_v1_key_the_sdk_sent(token: &str) {
+    async fn adds_up_different_pretrusted_tokens_under_the_shared_key() {
         assert_eq!(
-            counted_for_pretrusted(token).await,
-            vec![(TokenKey::V1(token.into()), 1)]
+            counted_for_pretrusted(&["secret-one", "secret-two"]).await,
+            vec![(TokenKey::Pretrusted, 2)]
         );
     }
 
     #[test]
-    fn keys_pretrusted_tokens_only_when_upstream_accepts_the_key() {
-        let longest = "s".repeat(512);
-        let too_long = "s".repeat(513);
+    fn the_shared_pretrusted_key_shows_as_v1_trusted() {
+        let key = TokenKey::Pretrusted;
 
-        assert_eq!(
-            TokenKey::parse(&pretrusted(&longest)),
-            Some(TokenKey::V1(longest.clone()))
-        );
-        assert_eq!(TokenKey::parse(&pretrusted(&too_long)), None);
-        assert_eq!(TokenKey::parse(&pretrusted("has a space")), None);
-        assert_eq!(TokenKey::parse(&pretrusted("has\ta\ttab")), None);
-        assert_eq!(TokenKey::parse(&pretrusted("")), None);
+        for shown in [format!("{key}"), format!("{key:?}")] {
+            assert_eq!(shown, "v1:trusted");
+        }
     }
 
     #[tokio::test]
