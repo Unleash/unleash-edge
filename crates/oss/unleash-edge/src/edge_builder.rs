@@ -5,6 +5,7 @@ use http::{HeaderMap, StatusCode};
 use ipnet::IpNet;
 use std::collections::HashSet;
 
+use crate::middleware::usage::{CurrentWindow, create_usage_tasks};
 #[cfg(feature = "enterprise")]
 use std::collections::HashMap;
 #[cfg(feature = "enterprise")]
@@ -466,6 +467,7 @@ pub struct EdgeStateArgs {
     pub hostname: Option<String>,
     pub ec2_instance_id: Option<String>,
     pub context_enricher: ContextEnricherConfig,
+    pub usage_window: Option<CurrentWindow>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -605,7 +607,7 @@ pub async fn build_edge_state(
     let metrics_cache = Arc::new(MetricsCache::default());
     let context_enricher = build_context_enricher(args.context_enricher).await?;
 
-    let background_tasks = create_edge_mode_background_tasks(BackgroundTaskArgs {
+    let mut background_tasks = create_edge_mode_background_tasks(BackgroundTaskArgs {
         app_name: args.client_meta_information.app_name.clone(),
         client_id: args.client_id.clone(),
         client_meta_information: args.client_meta_information.clone(),
@@ -634,6 +636,15 @@ pub async fn build_edge_state(
         hostname: args.hostname,
         ec2_instance_id: args.ec2_instance_id,
     });
+    if let Some(usage_window) = args.usage_window {
+        background_tasks.extend(create_usage_tasks(
+            usage_window,
+            args.app_id,
+            args.hosting_type,
+            unleash_client.clone(),
+            token_cache.clone(),
+        ));
+    }
     let shutdown_args = ShutdownTaskArgs {
         delta_cache_manager: delta_cache_manager.clone(),
         edge_instance_data: edge_instance_data.clone(),

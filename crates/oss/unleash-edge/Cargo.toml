@@ -51,6 +51,7 @@ regex = { workspace = true }
 reqwest = { workspace = true }
 rustls = { workspace = true }
 rustls-pemfile = { workspace = true }
+serde = { workspace = true }
 socket2 = { workspace = true }
 tokio = { workspace = true }
 tokio-rustls = { workspace = true }

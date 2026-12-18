@@ -5709,6 +5709,7 @@ dependencies = [
  "reqwest",
  "rustls",
  "rustls-pemfile",
+ "serde",
  "serde_json",
  "socket2",
  "test-case",

@@ -1,5 +1,5 @@
 use crate::edge_builder::{EdgeStateArgs, PersistenceArgs, build_edge_state};
-use crate::middleware::usage::{CurrentWindow, create_usage_sealer_task, usage_reports_enabled};
+use crate::middleware::usage::{CurrentWindow, usage_reports_enabled};
 use crate::offline_builder::build_offline_app_state;
 use ::tracing::info;
 use axum::Router;
@@ -126,7 +126,9 @@ pub async fn configure_server(args: CliArgs) -> EdgeResult<(Router, Vec<Backgrou
     let metrics_middleware =
         PrometheusAxumLayer::new(&args.app_name.clone(), &app_id.clone().to_string());
 
-    let (app_state, mut background_tasks, shutdown_tasks) = match &args.mode {
+    let current_window = usage_reports_enabled(&args.mode).then(CurrentWindow::default);
+
+    let (app_state, background_tasks, shutdown_tasks) = match &args.mode {
         EdgeMode::Edge(edge_args) => {
             let upstream_url = Url::parse(&edge_args.upstream_url)
                 .map_err(|_e| EdgeError::InvalidServerUrl(edge_args.upstream_url.clone()))?;
@@ -200,6 +202,7 @@ pub async fn configure_server(args: CliArgs) -> EdgeResult<(Router, Vec<Backgrou
                 hostname: edge_args.hostname.clone(),
                 ec2_instance_id: edge_args.ec2_instance_id.clone(),
                 context_enricher: edge_args.into(),
+                usage_window: current_window.clone(),
             })
             .await?
         }
@@ -208,11 +211,6 @@ pub async fn configure_server(args: CliArgs) -> EdgeResult<(Router, Vec<Backgrou
         }
         _ => unreachable!(),
     };
-
-    let current_window = usage_reports_enabled(&args.mode).then(CurrentWindow::default);
-    if let Some(current_window) = &current_window {
-        background_tasks.push(create_usage_sealer_task(current_window.clone()));
-    }
 
     for task in background_tasks {
         tokio::spawn(task);

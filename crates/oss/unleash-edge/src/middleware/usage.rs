@@ -5,16 +5,24 @@ use axum::middleware::Next;
 use axum::response::Response;
 use dashmap::DashMap;
 use http::{HeaderMap, StatusCode};
+use serde::{Serialize, Serializer};
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
-use std::sync::Arc;
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::watch;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep};
-use tracing::error;
+use tracing::{error, warn};
+use ulid::Ulid;
 use unleash_edge_cli::EdgeMode;
+use unleash_edge_http_client::UnleashClient;
+use unleash_edge_http_client::instance_data::find_first_valid_token;
 use unleash_edge_types::headers::UNLEASH_INTERVAL;
+use unleash_edge_types::metrics::instance_data::Hosting;
 use unleash_edge_types::tokens::{EdgeToken, redacted_token};
-use unleash_edge_types::{BackgroundTask, TokenValidationStatus};
+use unleash_edge_types::{BackgroundTask, TokenCache, TokenValidationStatus};
 
 const DEFAULT_FEATURES_INTERVAL_MS: u64 = 15_000;
 const FEATURES_BUCKET_SIZE_MS: u64 = 5_000;
@@ -44,21 +52,6 @@ pub(crate) async fn count_billable_requests(
         current_window.count(&key, request);
     }
     response
-}
-
-fn billed_token_key(token: Option<Extension<EdgeToken>>, path: &str) -> Option<TokenKey> {
-    match token {
-        None => {
-            error!(
-                "count_billable_requests found no EdgeToken on a billable request to {path}, \
-                 so it was not counted. validate_token must run outside \
-                 count_billable_requests: check the layer order in lib.rs"
-            );
-            None
-        }
-        Some(Extension(token)) if token.status == TokenValidationStatus::Trusted => None,
-        Some(Extension(token)) => TokenKey::parse(&token.token),
-    }
 }
 
 fn polling_interval_from_headers(headers: &HeaderMap) -> Option<u64> {
@@ -154,13 +147,27 @@ impl IntervalBucket {
         }
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     fn start_ms(&self) -> u64 {
         self.0
     }
 }
 
-#[derive(PartialEq, Eq, Hash, Clone)]
+fn billed_token_key(token: Option<Extension<EdgeToken>>, path: &str) -> Option<TokenKey> {
+    match token {
+        None => {
+            error!(
+                "count_billable_requests found no EdgeToken on a billable request to {path}, \
+                 so it was not counted. validate_token must run outside \
+                 count_billable_requests: check the layer order in lib.rs"
+            );
+            None
+        }
+        Some(Extension(token)) if token.status == TokenValidationStatus::Trusted => None,
+        Some(Extension(token)) => TokenKey::parse(&token.token),
+    }
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord, Hash, Clone)]
 enum TokenKey {
     V1(String),
     V2(String),
@@ -194,15 +201,31 @@ impl TokenKey {
     }
 }
 
-impl fmt::Debug for TokenKey {
+impl Serialize for TokenKey {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            TokenKey::V1(token) => serializer.collect_str(&format_args!("v1:{token}")),
+            TokenKey::V2(selector) => serializer.collect_str(&format_args!("v2:{selector}")),
+        }
+    }
+}
+
+impl fmt::Display for TokenKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            TokenKey::V1(token) => f
-                .debug_tuple("V1")
-                .field(&redacted_token(token).unwrap_or_else(|| "[redacted]".into()))
-                .finish(),
-            TokenKey::V2(selector) => f.debug_tuple("V2").field(selector).finish(),
+            TokenKey::V1(token) => write!(
+                f,
+                "v1:{}",
+                redacted_token(token).unwrap_or_else(|| "[redacted]".into())
+            ),
+            TokenKey::V2(selector) => write!(f, "v2:{selector}"),
         }
+    }
+}
+
+impl fmt::Debug for TokenKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
     }
 }
 
@@ -212,7 +235,7 @@ fn is_base64url(text: &str) -> bool {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct CurrentWindow(Arc<ArcSwap<OpenWindow>>);
+pub struct CurrentWindow(Arc<ArcSwap<OpenWindow>>);
 
 impl CurrentWindow {
     fn count(&self, token: &TokenKey, request: BillableRequest) {
@@ -250,6 +273,13 @@ impl OpenWindow {
             ),
         }
     }
+
+    fn seal(self, period: Period) -> SealedWindow {
+        SealedWindow {
+            period,
+            counts: self.counts,
+        }
+    }
 }
 
 fn count_request(requests: &RequestCounts, request: BillableRequest) {
@@ -262,19 +292,238 @@ fn count_request(requests: &RequestCounts, request: BillableRequest) {
     };
 }
 
+struct SealedWindow {
+    period: Period,
+    counts: DashMap<TokenKey, RequestCounts>,
+}
+
+struct Period {
+    from: SystemTime,
+    to: SystemTime,
+}
+
+impl Period {
+    fn epoch_ms(&self) -> [u64; 2] {
+        [epoch_ms(self.from), epoch_ms(self.to)]
+    }
+}
+
+fn epoch_ms(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).map_or(0, |since_epoch| {
+        u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX)
+    })
+}
+
 pub(crate) fn usage_reports_enabled(mode: &EdgeMode) -> bool {
     matches!(mode, EdgeMode::Edge(edge_args) if edge_args.usage_reports)
 }
 
-pub(crate) fn create_usage_sealer_task(current_window: CurrentWindow) -> BackgroundTask {
+pub(crate) fn create_usage_tasks(
+    current_window: CurrentWindow,
+    edge_id: Ulid,
+    origin: Hosting,
+    unleash_client: Arc<UnleashClient>,
+    token_cache: Arc<TokenCache>,
+) -> [BackgroundTask; 2] {
+    let sealed_windows = SealedWindows::default();
+    let (window_sealed, window_sealed_receiver) = watch::channel(());
+    [
+        create_swap_and_seal_usage_windows_task(
+            current_window,
+            sealed_windows.clone(),
+            window_sealed,
+        ),
+        create_send_consumption_usage_task(
+            sealed_windows,
+            window_sealed_receiver,
+            Reporter::new(edge_id, origin),
+            move |report| {
+                let unleash_client = unleash_client.clone();
+                let token_cache = token_cache.clone();
+                async move { send_upstream(&unleash_client, &token_cache, report).await }
+            },
+        ),
+    ]
+}
+
+fn create_swap_and_seal_usage_windows_task(
+    current_window: CurrentWindow,
+    sealed_windows: SealedWindows,
+    window_sealed: watch::Sender<()>,
+) -> BackgroundTask {
+    let mut opened_at = SystemTime::now();
     Box::pin(async move {
         let mut ticks = interval_at(Instant::now() + WINDOW_LENGTH, WINDOW_LENGTH);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             ticks.tick().await;
-            current_window.swap().await;
+            let sealed_at = SystemTime::now();
+            let old_window = current_window.swap().await;
+            sealed_windows.push(old_window.seal(Period {
+                from: opened_at,
+                to: sealed_at,
+            }));
+            window_sealed.send_replace(());
+            opened_at = sealed_at;
         }
     })
+}
+
+#[derive(Clone, Default)]
+struct SealedWindows(Arc<Mutex<VecDeque<SealedWindow>>>);
+
+impl SealedWindows {
+    fn push(&self, window: SealedWindow) {
+        match self.0.lock() {
+            Ok(mut windows) => windows.push_back(window),
+            Err(poisoned) => poisoned.into_inner().push_back(window),
+        }
+    }
+
+    fn take_all(&self) -> VecDeque<SealedWindow> {
+        match self.0.lock() {
+            Ok(mut windows) => std::mem::take(&mut *windows),
+            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+        }
+    }
+}
+
+fn create_send_consumption_usage_task<SendReport, Sending>(
+    sealed_windows: SealedWindows,
+    mut window_sealed: watch::Receiver<()>,
+    mut reporter: Reporter,
+    send: SendReport,
+) -> BackgroundTask
+where
+    SendReport: Fn(Report) -> Sending + Send + 'static,
+    Sending: Future<Output = ()> + Send,
+{
+    Box::pin(async move {
+        while window_sealed.changed().await.is_ok() {
+            for window in sealed_windows.take_all() {
+                send(reporter.report(window)).await;
+            }
+        }
+    })
+}
+
+async fn send_upstream(unleash_client: &UnleashClient, token_cache: &TokenCache, report: Report) {
+    let (edge_id, seq) = (report.edge_id, report.seq);
+    let Some(token) = find_first_valid_token(token_cache) else {
+        warn!(
+            "Dropped usage report {seq} of Edge {edge_id}: no validated backend token to send it with"
+        );
+        return;
+    };
+    if let Err(error) = unleash_client
+        .send_usage_reports(&UsageReports::from(report), &token)
+        .await
+    {
+        warn!("Dropped usage report {seq} of Edge {edge_id}: {error}");
+    }
+}
+
+struct Reporter {
+    edge_id: Ulid,
+    origin: Hosting,
+    next_seq: u64,
+}
+
+impl Reporter {
+    fn new(edge_id: Ulid, origin: Hosting) -> Self {
+        Reporter {
+            edge_id,
+            origin,
+            next_seq: 0,
+        }
+    }
+
+    fn report(&mut self, window: SealedWindow) -> Report {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        Report {
+            edge_id: self.edge_id,
+            seq,
+            period: window.period.epoch_ms(),
+            origin: self.origin,
+            tokens: window
+                .counts
+                .into_iter()
+                .map(|(token, requests)| (token, TokenCounts::from(requests)))
+                .collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Report {
+    edge_id: Ulid,
+    seq: u64,
+    period: [u64; 2],
+    origin: Hosting,
+    tokens: BTreeMap<TokenKey, TokenCounts>,
+}
+
+#[derive(Serialize)]
+struct UsageReports {
+    reports: Vec<ReportEnvelope>,
+}
+
+#[derive(Serialize)]
+struct ReportEnvelope {
+    report: Report,
+    via: Vec<Ulid>,
+}
+
+impl From<Report> for UsageReports {
+    fn from(report: Report) -> Self {
+        UsageReports {
+            reports: vec![ReportEnvelope {
+                report,
+                via: Vec::new(),
+            }],
+        }
+    }
+}
+
+#[derive(Default, Serialize)]
+struct TokenCounts {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    features: BTreeMap<u64, u64>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    metrics: BTreeMap<u64, u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frontend: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    streaming: Option<StreamingCounts>,
+}
+
+impl From<RequestCounts> for TokenCounts {
+    fn from(requests: RequestCounts) -> Self {
+        let mut counts = TokenCounts::default();
+        for (request, count) in requests {
+            let count = count.into_inner();
+            match request {
+                BillableRequest::Features(bucket) => {
+                    counts.features.insert(bucket.start_ms(), count);
+                }
+                BillableRequest::Metrics(bucket) => {
+                    counts.metrics.insert(bucket.start_ms(), count);
+                }
+                BillableRequest::Frontend => counts.frontend = Some(count),
+                BillableRequest::StreamingConnection => {
+                    counts.streaming = Some(StreamingCounts { connections: count })
+                }
+            }
+        }
+        counts
+    }
+}
+
+#[derive(Serialize)]
+struct StreamingCounts {
+    connections: u64,
 }
 
 #[cfg(test)]
@@ -288,6 +537,7 @@ mod tests {
     use axum_test::TestServer;
     use clap::Parser;
     use http::HeaderValue;
+    use serde_json::json;
     use test_case::test_case;
     use tokio::time::timeout;
     use tracing_test::traced_test;
@@ -537,7 +787,9 @@ mod tests {
 
         let key = TokenKey::parse(&token).expect("a valid v2 token");
 
-        assert!(!format!("{key:?}").contains(V2_SECRET));
+        for shown in [format!("{key}"), format!("{key:?}")] {
+            assert_eq!(shown, "v2:Q2hhbmdlTWVQbGVhc2VYWQ");
+        }
     }
 
     #[test]
@@ -547,9 +799,10 @@ mod tests {
 
         let key = TokenKey::parse(&token).expect("a valid v1 token");
 
-        let debug = format!("{key:?}");
-        assert!(!debug.contains(secret));
-        assert_eq!(debug, r#"V1("*:development.abcdef****uvwxyz")"#);
+        for shown in [format!("{key}"), format!("{key:?}")] {
+            assert!(!shown.contains(secret));
+            assert_eq!(shown, "v1:*:development.abcdef****uvwxyz");
+        }
     }
 
     #[test_case("" ; "empty")]
@@ -566,9 +819,12 @@ mod tests {
         assert_eq!(TokenKey::parse(token), None);
     }
 
-    fn counted(window: &OpenWindow, token: &TokenKey, request: BillableRequest) -> u64 {
-        window
-            .counts
+    fn counted(
+        counts: &DashMap<TokenKey, RequestCounts>,
+        token: &TokenKey,
+        request: BillableRequest,
+    ) -> u64 {
+        counts
             .get(token)
             .and_then(|requests| {
                 requests
@@ -587,7 +843,10 @@ mod tests {
             window.count(&token, BillableRequest::Frontend);
         }
 
-        assert_eq!(counted(&window, &token, BillableRequest::Frontend), 3);
+        assert_eq!(
+            counted(&window.counts, &token, BillableRequest::Frontend),
+            3
+        );
     }
 
     #[test]
@@ -606,7 +865,7 @@ mod tests {
             }
         });
 
-        assert_eq!(counted(&window, &token, request), 80_000);
+        assert_eq!(counted(&window.counts, &token, request), 80_000);
     }
 
     #[test]
@@ -630,7 +889,7 @@ mod tests {
             assert!(counted_in_time.is_ok(), "counting waited for a write lock");
         });
 
-        assert_eq!(counted(&window, &token, request), 2);
+        assert_eq!(counted(&window.counts, &token, request), 2);
     }
 
     #[test]
@@ -643,8 +902,8 @@ mod tests {
         window.count(&token, default_bucket);
         window.count(&token, slower_bucket);
 
-        assert_eq!(counted(&window, &token, default_bucket), 1);
-        assert_eq!(counted(&window, &token, slower_bucket), 1);
+        assert_eq!(counted(&window.counts, &token, default_bucket), 1);
+        assert_eq!(counted(&window.counts, &token, slower_bucket), 1);
     }
 
     #[test]
@@ -657,8 +916,8 @@ mod tests {
         window.count(&token, default_bucket);
         window.count(&token, slower_bucket);
 
-        assert_eq!(counted(&window, &token, default_bucket), 1);
-        assert_eq!(counted(&window, &token, slower_bucket), 1);
+        assert_eq!(counted(&window.counts, &token, default_bucket), 1);
+        assert_eq!(counted(&window.counts, &token, slower_bucket), 1);
     }
 
     #[test]
@@ -677,7 +936,7 @@ mod tests {
 
         assert_eq!(
             counted(
-                &window,
+                &window.counts,
                 &token,
                 BillableRequest::Features(IntervalBucket::for_features(Some(20_000)))
             ),
@@ -722,9 +981,13 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn sealer_swaps_the_window_once_every_window_length() {
+    async fn swaps_the_usage_window_once_every_window_length() {
         let current_window = CurrentWindow::default();
-        let sealer = tokio::spawn(create_usage_sealer_task(current_window.clone()));
+        let swapping_and_sealing = tokio::spawn(create_swap_and_seal_usage_windows_task(
+            current_window.clone(),
+            SealedWindows::default(),
+            watch::Sender::new(()),
+        ));
         let start = Instant::now();
         let one_second = Duration::from_secs(1);
         let first_window = Arc::as_ptr(&current_window.0.load_full());
@@ -745,7 +1008,247 @@ mod tests {
             second_window
         ));
 
-        sealer.abort();
+        swapping_and_sealing.abort();
+    }
+
+    async fn seal_windows_counting(requests_per_window: &[u64]) -> Vec<SealedWindow> {
+        let current_window = CurrentWindow::default();
+        let sealed_windows = SealedWindows::default();
+        let swapping_and_sealing = tokio::spawn(create_swap_and_seal_usage_windows_task(
+            current_window.clone(),
+            sealed_windows.clone(),
+            watch::Sender::new(()),
+        ));
+        let token = TokenKey::V2(SELECTOR.into());
+        let start = Instant::now();
+
+        for (window_index, requests) in (1..).zip(requests_per_window) {
+            for _ in 0..*requests {
+                current_window.count(&token, BillableRequest::Frontend);
+            }
+            tokio::time::sleep_until(start + WINDOW_LENGTH * window_index + Duration::from_secs(1))
+                .await;
+        }
+        swapping_and_sealing.abort();
+
+        sealed_windows
+            .0
+            .lock()
+            .expect("no test panicked holding the lock")
+            .drain(..)
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn seals_the_counts_of_the_old_window_onto_the_queue() {
+        let sealed = seal_windows_counting(&[3]).await;
+
+        assert_eq!(sealed.len(), 1);
+        assert_eq!(
+            counted(
+                &sealed[0].counts,
+                &TokenKey::V2(SELECTOR.into()),
+                BillableRequest::Frontend
+            ),
+            3
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn queues_sealed_windows_oldest_first() {
+        let sealed = seal_windows_counting(&[1, 2, 3]).await;
+
+        let counts: Vec<u64> = sealed
+            .iter()
+            .map(|window| {
+                counted(
+                    &window.counts,
+                    &TokenKey::V2(SELECTOR.into()),
+                    BillableRequest::Frontend,
+                )
+            })
+            .collect();
+        assert_eq!(counts, vec![1, 2, 3]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_sealed_window_starts_where_the_previous_one_ended() {
+        let sealed = seal_windows_counting(&[0, 0, 0]).await;
+
+        assert_eq!(sealed.len(), 3);
+        for window in &sealed {
+            assert!(window.period.from <= window.period.to);
+        }
+        for pair in sealed.windows(2) {
+            assert_eq!(pair[1].period.from, pair[0].period.to);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sends_one_report_for_each_sealed_window() {
+        let current_window = CurrentWindow::default();
+        let sealed_windows = SealedWindows::default();
+        let (window_sealed, window_sealed_receiver) = watch::channel(());
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let swapping_and_sealing = tokio::spawn(create_swap_and_seal_usage_windows_task(
+            current_window.clone(),
+            sealed_windows.clone(),
+            window_sealed,
+        ));
+        let sending = tokio::spawn(create_send_consumption_usage_task(
+            sealed_windows.clone(),
+            window_sealed_receiver,
+            Reporter::new(edge_id(), Hosting::SelfHosted),
+            {
+                let sent = sent.clone();
+                move |report: Report| {
+                    sent.lock()
+                        .expect("no test panicked holding the lock")
+                        .push((report.edge_id, report.seq));
+                    async {}
+                }
+            },
+        ));
+        current_window.count(&TokenKey::V2(SELECTOR.into()), BillableRequest::Frontend);
+
+        tokio::time::sleep_until(Instant::now() + WINDOW_LENGTH * 2 + Duration::from_secs(1)).await;
+
+        assert_eq!(
+            *sent.lock().expect("no test panicked holding the lock"),
+            vec![(edge_id(), 0), (edge_id(), 1)]
+        );
+        let queued = sealed_windows
+            .0
+            .lock()
+            .expect("no test panicked holding the lock")
+            .len();
+        assert_eq!(queued, 0);
+        swapping_and_sealing.abort();
+        sending.abort();
+    }
+
+    const V1_TOKEN: &str =
+        "aproject:development.5c806b5320c88cf27e81f3e9b97dab298a77d5879316e3c2d806206b";
+
+    fn edge_id() -> Ulid {
+        Ulid::from_string("01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("a valid ULID")
+    }
+
+    fn sealed_between(from_ms: u64, to_ms: u64, window: OpenWindow) -> SealedWindow {
+        window.seal(Period {
+            from: UNIX_EPOCH + Duration::from_millis(from_ms),
+            to: UNIX_EPOCH + Duration::from_millis(to_ms),
+        })
+    }
+
+    fn count_times(window: &OpenWindow, token: &TokenKey, request: BillableRequest, times: u64) {
+        for _ in 0..times {
+            window.count(token, request);
+        }
+    }
+
+    #[test]
+    fn reports_a_sealed_window_in_the_wire_shape() {
+        let window = OpenWindow::default();
+        let v1 = TokenKey::V1(V1_TOKEN.into());
+        let v2 = TokenKey::V2(SELECTOR.into());
+        count_times(
+            &window,
+            &v2,
+            BillableRequest::Features(IntervalBucket(0)),
+            4,
+        );
+        count_times(
+            &window,
+            &v2,
+            BillableRequest::Features(IntervalBucket(45_000)),
+            2,
+        );
+        count_times(&window, &v2, BillableRequest::Metrics(IntervalBucket(0)), 3);
+        count_times(&window, &v2, BillableRequest::Frontend, 5);
+        count_times(&window, &v2, BillableRequest::StreamingConnection, 1);
+        count_times(&window, &v1, BillableRequest::Frontend, 6);
+
+        let report = Reporter::new(edge_id(), Hosting::SelfHosted).report(sealed_between(
+            1_764_064_800_000,
+            1_764_064_860_000,
+            window,
+        ));
+
+        assert_eq!(
+            serde_json::to_value(&report).expect("a report serializes"),
+            json!({
+                "edgeId": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                "seq": 0,
+                "period": [1_764_064_800_000_u64, 1_764_064_860_000_u64],
+                "origin": "self-hosted",
+                "tokens": {
+                    "v2:Q2hhbmdlTWVQbGVhc2VYWQ": {
+                        "features": { "0": 4, "45000": 2 },
+                        "metrics": { "0": 3 },
+                        "frontend": 5,
+                        "streaming": { "connections": 1 }
+                    },
+                    "v1:aproject:development.5c806b5320c88cf27e81f3e9b97dab298a77d5879316e3c2d806206b": {
+                        "frontend": 6
+                    }
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn wraps_a_report_in_the_request_body_shape() {
+        let report = Reporter::new(edge_id(), Hosting::SelfHosted).report(sealed_between(
+            0,
+            60_000,
+            OpenWindow::default(),
+        ));
+
+        assert_eq!(
+            serde_json::to_value(UsageReports::from(report)).expect("usage reports serialize"),
+            json!({
+                "reports": [{
+                    "report": {
+                        "edgeId": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                        "seq": 0,
+                        "period": [0, 60_000],
+                        "origin": "self-hosted",
+                        "tokens": {}
+                    },
+                    "via": []
+                }]
+            })
+        );
+    }
+
+    #[test]
+    fn numbers_reports_from_zero_up_under_the_same_edge_id() {
+        let mut reporter = Reporter::new(edge_id(), Hosting::SelfHosted);
+
+        let reports: Vec<(Ulid, u64)> = (0..3)
+            .map(|_| reporter.report(sealed_between(0, 60_000, OpenWindow::default())))
+            .map(|report| (report.edge_id, report.seq))
+            .collect();
+
+        assert_eq!(
+            reports,
+            vec![(edge_id(), 0), (edge_id(), 1), (edge_id(), 2)]
+        );
+    }
+
+    #[test]
+    fn reports_an_empty_window_with_no_tokens() {
+        let report = Reporter::new(edge_id(), Hosting::SelfHosted).report(sealed_between(
+            0,
+            60_000,
+            OpenWindow::default(),
+        ));
+
+        assert_eq!(
+            serde_json::to_value(&report).expect("a report serializes")["tokens"],
+            json!({})
+        );
     }
 
     #[tokio::test]
@@ -812,7 +1315,7 @@ mod tests {
         request: BillableRequest,
     ) -> u64 {
         counted(
-            &current_window.0.load(),
+            &current_window.0.load().counts,
             &TokenKey::V2(selector.into()),
             request,
         )

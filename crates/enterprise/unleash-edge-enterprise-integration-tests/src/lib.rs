@@ -220,6 +220,7 @@ mod tests {
             hostname: None,
             ec2_instance_id: None,
             context_enricher: ContextEnricherConfig::Disabled,
+            usage_window: None,
         })
         .await;
 
@@ -274,6 +275,7 @@ mod tests {
             hostname: None,
             ec2_instance_id: None,
             context_enricher: ContextEnricherConfig::Disabled,
+            usage_window: None,
         })
         .await;
 
