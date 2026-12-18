@@ -1415,6 +1415,7 @@ mod enterprise_tests {
             streaming: false,
             delta: false,
             consumption: false,
+            usage_reports: false,
             client_keepalive_timeout: 0,
             prometheus_remote_write_url: None,
             prometheus_push_interval: 0,
