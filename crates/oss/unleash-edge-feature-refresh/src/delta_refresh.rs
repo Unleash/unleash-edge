@@ -1,5 +1,5 @@
 use crate::refresh_metrics::{
-    DELTA_SOURCE, forget_applied_state, initialize_feature_refresh_metrics, observe_applied_state,
+    DELTA_SOURCE, initialize_feature_refresh_metrics, observe_applied_state,
     observe_feature_refresh_error, observe_feature_state_warnings,
 };
 use crate::{TokenRefreshSet, TokenRefreshStatus, client_application_from_token_and_name};
@@ -408,6 +408,9 @@ impl DeltaRefresher {
 
         let key: String = cache_key(refresh_token);
         let _refresh_guard = self.features_cache.lock_refresh(refresh_token).await;
+        // An empty first batch creates a snapshot without a revision. Later empty
+        // batches leave the snapshot unchanged and need no additional hashing.
+        let publish_snapshot = !delta.events.is_empty() || self.features_cache.get(&key).is_none();
         let max_event_id = self.features_cache.apply_delta(key.clone(), &delta);
 
         if !self.delta_cache_manager.contains(&key)
@@ -477,9 +480,7 @@ impl DeltaRefresher {
                 };
                 new_state
             });
-        if max_event_id.is_some()
-            && let Some(environment_state) = self.features_cache.get(&key)
-        {
+        if publish_snapshot && let Some(environment_state) = self.features_cache.get(&key) {
             observe_applied_state(
                 refresh_token.environment.as_deref().unwrap_or("*"),
                 &environment_state,
@@ -582,56 +583,47 @@ impl DeltaRefresher {
                     "fetch",
                 );
                 match e {
-                    EdgeError::ClientFeaturesFetchError(fe) => {
-                        match fe {
-                            FeatureError::Retriable(status_code) => match status_code {
-                                StatusCode::INTERNAL_SERVER_ERROR
-                                | StatusCode::BAD_GATEWAY
-                                | StatusCode::SERVICE_UNAVAILABLE
-                                | StatusCode::GATEWAY_TIMEOUT => {
-                                    info!(
-                                        "Upstream is having some problems, increasing my waiting period"
-                                    );
-                                    self.tokens_to_refresh
-                                        .backoff(&refresh.token, &self.refresh_interval);
-                                }
-                                StatusCode::TOO_MANY_REQUESTS => {
-                                    info!("Got told that upstream is receiving too many requests");
-                                    self.tokens_to_refresh
-                                        .backoff(&refresh.token, &self.refresh_interval);
-                                }
-                                _ => {
-                                    info!("Couldn't refresh features, but will retry next go")
-                                }
-                            },
-                            FeatureError::AccessDenied => {
+                    EdgeError::ClientFeaturesFetchError(fe) => match fe {
+                        FeatureError::Retriable(status_code) => match status_code {
+                            StatusCode::INTERNAL_SERVER_ERROR
+                            | StatusCode::BAD_GATEWAY
+                            | StatusCode::SERVICE_UNAVAILABLE
+                            | StatusCode::GATEWAY_TIMEOUT => {
                                 info!(
-                                    "Token used to fetch features was Forbidden, will remove from list of refresh tasks"
-                                );
-                                self.tokens_to_refresh.remove(&refresh.token.token);
-                                if !self.tokens_to_refresh.iter().any(|e| {
-                                    e.value().token.environment == refresh.token.environment
-                                }) {
-                                    let cache_key = cache_key(&refresh.token);
-                                    // No tokens left that access the environment of our current refresh. Deleting client features and engine cache
-                                    let _refresh_guard =
-                                        self.features_cache.lock_refresh(&refresh.token).await;
-                                    self.features_cache.remove(&cache_key);
-                                    self.engine_cache.remove(&cache_key);
-                                    forget_applied_state(
-                                        refresh.token.environment.as_deref().unwrap_or("*"),
-                                    );
-                                }
-                            }
-                            FeatureError::NotFound => {
-                                info!(
-                                    "Had a bad URL when trying to fetch features. Increasing waiting period for the token before trying again"
+                                    "Upstream is having some problems, increasing my waiting period"
                                 );
                                 self.tokens_to_refresh
                                     .backoff(&refresh.token, &self.refresh_interval);
                             }
+                            StatusCode::TOO_MANY_REQUESTS => {
+                                info!("Got told that upstream is receiving too many requests");
+                                self.tokens_to_refresh
+                                    .backoff(&refresh.token, &self.refresh_interval);
+                            }
+                            _ => {
+                                info!("Couldn't refresh features, but will retry next go")
+                            }
+                        },
+                        FeatureError::AccessDenied => {
+                            info!(
+                                "Token used to fetch features was Forbidden, will remove from list of refresh tasks"
+                            );
+                            crate::remove_denied_token(
+                                &refresh.token,
+                                &self.tokens_to_refresh,
+                                &self.features_cache,
+                                &self.engine_cache,
+                            )
+                            .await;
                         }
-                    }
+                        FeatureError::NotFound => {
+                            info!(
+                                "Had a bad URL when trying to fetch features. Increasing waiting period for the token before trying again"
+                            );
+                            self.tokens_to_refresh
+                                .backoff(&refresh.token, &self.refresh_interval);
+                        }
+                    },
                     EdgeError::ClientCacheError => {
                         info!("Couldn't refresh features, but will retry next go")
                     }
@@ -786,6 +778,36 @@ mod tests {
         delta_features.apply_delta(&revision(2));
         delta_features.meta.as_mut().unwrap().revision_id = Some(2);
         assert_eq!(refreshed_features, delta_features);
+    }
+
+    #[tokio::test]
+    async fn initial_empty_delta_publishes_only_the_fingerprint() {
+        let (refresher, tokens) =
+            build_delta_refresher_for_stream_test(Url::parse("http://localhost").unwrap());
+        let token = EdgeToken::try_from("*:empty-delta-test.secret".to_string()).unwrap();
+        let env = token.environment.as_deref().unwrap();
+        tokens.insert(token.token.clone(), TokenRefresh::new(token.clone(), None));
+        refresher
+            .handle_client_features_delta_updated(
+                &token,
+                ClientFeaturesDelta { events: vec![] },
+                None,
+            )
+            .await;
+
+        // Reading a gauge by label would create it and hide missing publication.
+        let metrics = prometheus::gather();
+        let published = |name: &str| {
+            metrics.iter().any(|family| {
+                family.name() == name
+                    && family
+                        .get_metric()
+                        .iter()
+                        .any(|metric| metric.get_label().iter().any(|label| label.value() == env))
+            })
+        };
+        assert!(published("edge_feature_state_fingerprint"));
+        assert!(!published("edge_last_applied_revision_id"));
     }
 
     #[tokio::test]

@@ -101,6 +101,27 @@ impl HydratorType {
 
 type TokenRefreshSet = Arc<DashMap<String, TokenRefresh>>;
 
+async fn remove_denied_token(
+    token: &EdgeToken,
+    tokens: &TokenRefreshSet,
+    features: &FeatureCache,
+    engines: &unleash_edge_types::EngineCache,
+) {
+    tokens.remove(&token.token);
+    let _refresh_guard = features.lock_refresh(token).await;
+    // A replacement token may have been registered while eviction waited for a refresh.
+    if tokens
+        .iter()
+        .any(|entry| entry.token.environment == token.environment)
+    {
+        return;
+    }
+    let key = cache_key(token);
+    features.remove(&key);
+    engines.remove(&key);
+    forget_applied_state(token.environment.as_deref().unwrap_or("*"));
+}
+
 trait TokenRefreshStatus {
     fn get_tokens_due_for_refresh(&self) -> Vec<TokenRefresh>;
     fn get_tokens_never_refreshed(&self) -> Vec<TokenRefresh>;
@@ -437,64 +458,51 @@ impl FeatureRefresher {
                         .await;
                 }
             },
-            Err(e) => {
-                match e {
-                    EdgeError::ClientFeaturesFetchError(fe) => {
-                        match fe {
-                            FeatureError::Retriable(status_code) => match status_code {
-                                StatusCode::INTERNAL_SERVER_ERROR
-                                | StatusCode::BAD_GATEWAY
-                                | StatusCode::SERVICE_UNAVAILABLE
-                                | StatusCode::GATEWAY_TIMEOUT => {
-                                    info!(
-                                        "Upstream is having some problems, increasing my waiting period"
-                                    );
-                                    self.tokens_to_refresh
-                                        .backoff(&refresh.token, &self.refresh_interval);
-                                }
-                                StatusCode::TOO_MANY_REQUESTS => {
-                                    info!("Got told that upstream is receiving too many requests");
-                                    self.tokens_to_refresh
-                                        .backoff(&refresh.token, &self.refresh_interval);
-                                }
-                                _ => {
-                                    info!("Couldn't refresh features, but will retry next go")
-                                }
-                            },
-                            FeatureError::AccessDenied => {
-                                info!(
-                                    "Token used to fetch features was Forbidden, will remove from list of refresh tasks"
-                                );
-                                self.tokens_to_refresh.remove(&refresh.token.token);
-                                if !self.tokens_to_refresh.iter().any(|e| {
-                                    e.value().token.environment == refresh.token.environment
-                                }) {
-                                    let cache_key = cache_key(&refresh.token);
-                                    // No tokens left that access the environment of our current refresh. Deleting client features and engine cache
-                                    let _refresh_guard =
-                                        self.features_cache.lock_refresh(&refresh.token).await;
-                                    self.features_cache.remove(&cache_key);
-                                    self.engine_cache.remove(&cache_key);
-                                    forget_applied_state(
-                                        refresh.token.environment.as_deref().unwrap_or("*"),
-                                    );
-                                }
-                            }
-                            FeatureError::NotFound => {
-                                info!(
-                                    "Had a bad URL when trying to fetch features. Increasing waiting period for the token before trying again"
-                                );
-                                self.tokens_to_refresh
-                                    .backoff(&refresh.token, &self.refresh_interval);
-                            }
+            Err(e) => match e {
+                EdgeError::ClientFeaturesFetchError(fe) => match fe {
+                    FeatureError::Retriable(status_code) => match status_code {
+                        StatusCode::INTERNAL_SERVER_ERROR
+                        | StatusCode::BAD_GATEWAY
+                        | StatusCode::SERVICE_UNAVAILABLE
+                        | StatusCode::GATEWAY_TIMEOUT => {
+                            info!("Upstream is having some problems, increasing my waiting period");
+                            self.tokens_to_refresh
+                                .backoff(&refresh.token, &self.refresh_interval);
                         }
+                        StatusCode::TOO_MANY_REQUESTS => {
+                            info!("Got told that upstream is receiving too many requests");
+                            self.tokens_to_refresh
+                                .backoff(&refresh.token, &self.refresh_interval);
+                        }
+                        _ => {
+                            info!("Couldn't refresh features, but will retry next go")
+                        }
+                    },
+                    FeatureError::AccessDenied => {
+                        info!(
+                            "Token used to fetch features was Forbidden, will remove from list of refresh tasks"
+                        );
+                        crate::remove_denied_token(
+                            &refresh.token,
+                            &self.tokens_to_refresh,
+                            &self.features_cache,
+                            &self.engine_cache,
+                        )
+                        .await;
                     }
-                    EdgeError::ClientCacheError => {
-                        info!("Couldn't refresh features, but will retry next go")
+                    FeatureError::NotFound => {
+                        info!(
+                            "Had a bad URL when trying to fetch features. Increasing waiting period for the token before trying again"
+                        );
+                        self.tokens_to_refresh
+                            .backoff(&refresh.token, &self.refresh_interval);
                     }
-                    _ => info!("Couldn't refresh features: {e:?}. Will retry next pass"),
+                },
+                EdgeError::ClientCacheError => {
+                    info!("Couldn't refresh features, but will retry next go")
                 }
-            }
+                _ => info!("Couldn't refresh features: {e:?}. Will retry next pass"),
+            },
         }
     }
 }
@@ -1078,6 +1086,47 @@ mod tests {
         assert!(feature_refresher.tokens_to_refresh.is_empty());
         assert!(feature_refresher.features_cache.is_empty());
         assert!(feature_refresher.engine_cache.is_empty());
+    }
+
+    #[tokio::test]
+    async fn replacement_token_registered_while_eviction_waits_preserves_state() {
+        let refresher = FeatureRefresher::default();
+        let denied = EdgeToken::try_from("*:eviction-test.denied".to_string()).unwrap();
+        let replacement = EdgeToken::try_from("*:eviction-test.replacement".to_string()).unwrap();
+        let env = denied.environment.as_deref().unwrap();
+        let tokens = &refresher.tokens_to_refresh;
+        tokens.insert(
+            denied.token.clone(),
+            TokenRefresh::new(denied.clone(), None),
+        );
+        let features = &refresher.features_cache;
+        let engines = &refresher.engine_cache;
+        let snapshot = ClientFeatures {
+            meta: Some(unleash_types::client_features::Meta {
+                revision_id: Some(7),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        observe_applied_state(env, &snapshot);
+        let before = refresh_metrics::applied_metrics(env);
+        features.insert(cache_key(&denied), snapshot);
+        engines.insert(cache_key(&denied), EngineState::default());
+
+        let guard = features.lock_refresh(&denied).await;
+        let mut eviction = std::pin::pin!(remove_denied_token(&denied, tokens, features, engines));
+        assert!(futures::poll!(&mut eviction).is_pending());
+        assert!(!tokens.contains_key(&denied.token));
+        tokens.insert(
+            replacement.token.clone(),
+            TokenRefresh::new(replacement, None),
+        );
+        drop(guard);
+        eviction.await;
+
+        assert!(features.get(env).is_some());
+        assert!(engines.contains_key(env));
+        assert_eq!(refresh_metrics::applied_metrics(env), before);
     }
 
     #[tokio::test]
