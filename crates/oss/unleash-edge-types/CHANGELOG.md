@@ -1,4 +1,10 @@
 
+## [unleash-edge-v20.8.0] - 2026-12-21
+
+### 🚀 Features
+- parse token keys from v1 tokens and v2 selectors (#2161) (by @ppicom) - #2161
+- add a client call that posts usage reports (#2179) (by @ppicom) - #2179
+
 ## [unleash-edge-v20.7.0] - 2026-12-03
 
 ### 🚀 Features

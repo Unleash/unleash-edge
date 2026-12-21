@@ -1,4 +1,31 @@
 
+## [unleash-edge-v20.8.0] - 2026-12-21
+
+### 🚀 Features
+- add empty middleware for billable request counting (#2155) (by @ppicom) - #2155
+- classify requests as billable or non-billable (#2156) (by @ppicom) - #2156
+- bucket billable requests by polling interval (#2158) (by @ppicom) - #2158
+- classify each request in the usage middleware (#2159) (by @ppicom) - #2159
+- count billable requests per token in a window (#2160) (by @ppicom) - #2160
+- parse token keys from v1 tokens and v2 selectors (#2161) (by @ppicom) - #2161
+- add a usage sealer task that ticks every minute (#2163) (by @ppicom) - #2163
+- open a usage window when Edge starts (#2167) (by @ppicom) - #2167
+- swap the usage window every minute (#2168) (by @ppicom) - #2168
+- count billable requests into the usage window (#2172) (by @ppicom) - #2172
+- put usage counting behind a hidden --usage-reports flag (#2178) (by @ppicom) - #2178
+- seal each usage window and send it upstream as a report (#2180) (by @ppicom) - #2180
+- count usage from pre-trusted tokens (#2182) (by @ppicom) - #2182
+
+### 🐛 Bug Fixes
+- update rustls and change to aws-lc-rs (#2154) (by @chriswk) - #2154
+
+### 🚜 Refactor
+- make usage middleware items private and sort them (#2166) (by @ppicom) - #2166
+- move what the usage sealer does into usage.rs (#2173) (by @ppicom) - #2173
+
+### ⚙️ Miscellaneous Tasks
+- silence rustls ring provider deprecation (#2153) (by @ppicom) - #2153
+
 ## [unleash-edge-v20.7.0] - 2026-12-03
 
 ### 🚀 Features

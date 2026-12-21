@@ -1,4 +1,12 @@
 
+## [unleash-edge-v20.8.0] - 2026-12-21
+
+### 🐛 Bug Fixes
+- update rustls and change to aws-lc-rs (#2154) (by @chriswk) - #2154
+
+### ⚙️ Miscellaneous Tasks
+- silence rustls ring provider deprecation (#2153) (by @ppicom) - #2153
+
 ## [unleash-edge-v20.7.0] - 2026-12-03
 
 ## [unleash-edge-v20.6.5] - 2026-11-17

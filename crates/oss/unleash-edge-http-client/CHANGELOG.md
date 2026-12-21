@@ -1,4 +1,16 @@
 
+## [unleash-edge-v20.8.0] - 2026-12-21
+
+### 🚀 Features
+- add a client call that posts usage reports (#2179) (by @ppicom) - #2179
+- seal each usage window and send it upstream as a report (#2180) (by @ppicom) - #2180
+
+### 🐛 Bug Fixes
+- update rustls and change to aws-lc-rs (#2154) (by @chriswk) - #2154
+
+### ⚙️ Miscellaneous Tasks
+- silence rustls ring provider deprecation (#2153) (by @ppicom) - #2153
+
 ## [unleash-edge-v20.7.0] - 2026-12-03
 
 ### 🐛 Bug Fixes

@@ -1,4 +1,9 @@
 
+## [unleash-edge-v20.8.0] - 2026-12-21
+
+### 🚀 Features
+- put usage counting behind a hidden --usage-reports flag (#2178) (by @ppicom) - #2178
+
 ## [unleash-edge-v20.7.0] - 2026-12-03
 
 ### 🚀 Features
