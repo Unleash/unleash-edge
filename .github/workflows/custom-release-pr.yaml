@@ -178,26 +178,20 @@ jobs:
             log_range="origin/${MAIN_BRANCH}"
           fi
 
-          # Only commit subjects decide the bump type. Bodies can contain pasted
-          # upstream changelogs (Dependabot), whose lines look like "feat(x): ...".
-          # A breaking change is a conventional-commit footer, matched case-sensitively.
-          subjects="$(git log --no-merges --format=%s "${log_range}")"
-          bodies="$(git log --no-merges --format=%b "${log_range}")"
+          commit_subjects="$(git log --no-merges --format=%s "${log_range}")"
+          commit_bodies="$(git log --no-merges --format=%b "${log_range}")"
 
-          # Do not pipe into `grep -q`: it exits on the first match, the producer
-          # then gets SIGPIPE, and `set -o pipefail` turns the match into a failure.
-          # Here-strings plus output to /dev/null let grep read all of its input.
-          matches() {
+          has_match() {
             grep -E "$2" <<< "$1" >/dev/null
           }
 
           level="none"
 
-          if matches "${subjects}" '^[a-z]+(\([^)]+\))?!:' || matches "${bodies}" '^BREAKING[ -]CHANGE:'; then
+          if has_match "${commit_subjects}" '^[a-z]+(\([^)]+\))?!:' || has_match "${commit_bodies}" '^BREAKING[ -]CHANGE:'; then
             level="major"
-          elif matches "${subjects}" '^feat(\([^)]+\))?:'; then
+          elif has_match "${commit_subjects}" '^feat(\([^)]+\))?:'; then
             level="minor"
-          elif matches "${subjects}" '^(fix|perf|refactor|dep-update)(\([^)]+\))?:|^build\(deps[^)]*\):'; then
+          elif has_match "${commit_subjects}" '^(fix|perf|refactor|dep-update)(\([^)]+\))?:|^build\(deps[^)]*\):'; then
             level="patch"
           fi
 
