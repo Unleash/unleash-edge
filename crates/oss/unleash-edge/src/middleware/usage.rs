@@ -162,8 +162,7 @@ fn billed_token_key(token: Option<Extension<EdgeToken>>, path: &str) -> Option<T
             );
             None
         }
-        Some(Extension(token)) if token.status == TokenValidationStatus::Trusted => None,
-        Some(Extension(token)) => TokenKey::parse(&token.token),
+        Some(Extension(token)) => TokenKey::parse(&token),
     }
 }
 
@@ -171,14 +170,25 @@ fn billed_token_key(token: Option<Extension<EdgeToken>>, path: &str) -> Option<T
 enum TokenKey {
     V1(String),
     V2(String),
+    Pretrusted,
 }
 
 impl TokenKey {
     const V1_SECRET_MIN_LENGTH: usize = 13;
     const V2_SELECTOR_LENGTH: usize = 22;
     const V2_SECRET_LENGTH: usize = 43;
+    const PRETRUSTED_KEY: &str = "v1:trusted";
 
-    fn parse(token: &str) -> Option<Self> {
+    fn parse(edge_token: &EdgeToken) -> Option<Self> {
+        match edge_token.status {
+            TokenValidationStatus::Trusted => Some(TokenKey::Pretrusted),
+            TokenValidationStatus::Validated
+            | TokenValidationStatus::Unknown
+            | TokenValidationStatus::Invalid => Self::parse_unleash_token(&edge_token.token),
+        }
+    }
+
+    fn parse_unleash_token(token: &str) -> Option<Self> {
         let (projects, rest) = token.split_once(':')?;
         let (environment, secret) = rest.split_once('.')?;
         if projects.is_empty() || environment.is_empty() || environment.contains(':') {
@@ -206,6 +216,7 @@ impl Serialize for TokenKey {
         match self {
             TokenKey::V1(token) => serializer.collect_str(&format_args!("v1:{token}")),
             TokenKey::V2(selector) => serializer.collect_str(&format_args!("v2:{selector}")),
+            TokenKey::Pretrusted => serializer.collect_str(Self::PRETRUSTED_KEY),
         }
     }
 }
@@ -219,6 +230,7 @@ impl fmt::Display for TokenKey {
                 redacted_token(token).unwrap_or_else(|| "[redacted]".into())
             ),
             TokenKey::V2(selector) => write!(f, "v2:{selector}"),
+            TokenKey::Pretrusted => f.write_str(Self::PRETRUSTED_KEY),
         }
     }
 }
@@ -759,7 +771,10 @@ mod tests {
     #[test_case("default:production.abcdefghijklm" ; "shortest secret")]
     #[test_case("[]:development.abc-def_ghi-jkl" ; "no projects and dashes")]
     fn parses_v1_tokens_as_the_whole_token(token: &str) {
-        assert_eq!(TokenKey::parse(token), Some(TokenKey::V1(token.into())));
+        assert_eq!(
+            TokenKey::parse(&validated(token)),
+            Some(TokenKey::V1(token.into()))
+        );
     }
 
     #[test_case("Q2hhbmdlTWVQbGVhc2VYWQ" ; "plain selector")]
@@ -768,7 +783,10 @@ mod tests {
     fn parses_v2_tokens_as_their_selector(selector: &str) {
         let token = format!("*:development.v2_{selector}_{V2_SECRET}");
 
-        assert_eq!(TokenKey::parse(&token), Some(TokenKey::V2(selector.into())));
+        assert_eq!(
+            TokenKey::parse(&validated(&token)),
+            Some(TokenKey::V2(selector.into()))
+        );
     }
 
     #[test_case("*:development.v2_short_abcdefghijklmnopqrstuvwxyz0123456789-_ABCDE" ; "short selector")]
@@ -778,14 +796,14 @@ mod tests {
     #[test_case("*:development.v2_Q2hhbmdlTWVQbGVhc2VYW!_abcdefghijklmnopqrstuvwxyz0123456789-_ABCDE" ; "selector not base64url")]
     #[test_case("*:development.v2_Q2hhbmdlTWVQbGVhc2VYWQ_abcdefghijklmnopqrstuvwxyz0123456789-_ABCD!" ; "secret not base64url")]
     fn rejects_malformed_v2_tokens(token: &str) {
-        assert_eq!(TokenKey::parse(token), None);
+        assert_eq!(TokenKey::parse(&validated(token)), None);
     }
 
     #[test]
     fn v2_keys_never_show_the_secret() {
         let token = format!("*:development.v2_Q2hhbmdlTWVQbGVhc2VYWQ_{V2_SECRET}");
 
-        let key = TokenKey::parse(&token).expect("a valid v2 token");
+        let key = TokenKey::parse(&validated(&token)).expect("a valid v2 token");
 
         for shown in [format!("{key}"), format!("{key:?}")] {
             assert_eq!(shown, "v2:Q2hhbmdlTWVQbGVhc2VYWQ");
@@ -797,7 +815,7 @@ mod tests {
         let secret = "abcdefghijklmnopqrstuvwxyz";
         let token = format!("*:development.{secret}");
 
-        let key = TokenKey::parse(&token).expect("a valid v1 token");
+        let key = TokenKey::parse(&validated(&token)).expect("a valid v1 token");
 
         for shown in [format!("{key}"), format!("{key:?}")] {
             assert!(!shown.contains(secret));
@@ -816,7 +834,7 @@ mod tests {
     #[test_case("*:development.abcdefghijkl!" ; "secret not base64url")]
     #[test_case("*:development.abcdef.ghijklm" ; "dot in the secret")]
     fn rejects_tokens_of_other_shapes(token: &str) {
-        assert_eq!(TokenKey::parse(token), None);
+        assert_eq!(TokenKey::parse(&validated(token)), None);
     }
 
     fn counted(
@@ -1168,6 +1186,7 @@ mod tests {
         count_times(&window, &v2, BillableRequest::Frontend, 5);
         count_times(&window, &v2, BillableRequest::StreamingConnection, 1);
         count_times(&window, &v1, BillableRequest::Frontend, 6);
+        count_times(&window, &TokenKey::Pretrusted, BillableRequest::Frontend, 7);
 
         let report = Reporter::new(edge_id(), Hosting::SelfHosted).report(sealed_between(
             1_764_064_800_000,
@@ -1191,6 +1210,9 @@ mod tests {
                     },
                     "v1:aproject:development.5c806b5320c88cf27e81f3e9b97dab298a77d5879316e3c2d806206b": {
                         "frontend": 6
+                    },
+                    "v1:trusted": {
+                        "frontend": 7
                     }
                 }
             })
@@ -1415,18 +1437,69 @@ mod tests {
         assert_eq!(total_counted_now(&current_window), 0);
     }
 
-    #[tokio::test]
-    async fn counts_nothing_for_pretrusted_tokens() {
-        let current_window = CurrentWindow::default();
-        let pretrusted = EdgeToken {
+    fn validated(token: &str) -> EdgeToken {
+        EdgeToken {
+            token: token.into(),
+            status: TokenValidationStatus::Validated,
+            ..EdgeToken::default()
+        }
+    }
+
+    fn pretrusted(token: &str) -> EdgeToken {
+        EdgeToken {
+            token: token.into(),
             status: TokenValidationStatus::Trusted,
-            ..validated_token(SELECTOR)
-        };
-        let server = server_answering(&current_window, Some(pretrusted), StatusCode::OK);
+            ..EdgeToken::default()
+        }
+    }
 
-        server.get("/api/client/features").await.assert_status_ok();
+    async fn counted_for_pretrusted(tokens: &[&str]) -> Vec<(TokenKey, u64)> {
+        let current_window = CurrentWindow::default();
+        for token in tokens {
+            let server = server_answering(&current_window, Some(pretrusted(token)), StatusCode::OK);
+            server.get("/api/frontend").await.assert_status_ok();
+        }
 
-        assert_eq!(total_counted_now(&current_window), 0);
+        let counts = &current_window.0.load().counts;
+        counts
+            .iter()
+            .map(|entry| {
+                let key = entry.key().clone();
+                let frontend_requests = counted(counts, &key, BillableRequest::Frontend);
+                (key, frontend_requests)
+            })
+            .collect()
+    }
+
+    #[test_case("*:development.v2_Q2hhbmdlTWVQbGVhc2VYWQ_abcdefghijklmnopqrstuvwxyz0123456789-_ABCDE" ; "v2 token")]
+    #[test_case(V1_TOKEN ; "well formed v1 token")]
+    #[test_case("secret-123" ; "legacy secret")]
+    #[test_case("*:development.pretrusted" ; "short v1 secret")]
+    #[test_case("has a space" ; "secret with a space")]
+    #[test_case("" ; "empty secret")]
+    #[tokio::test]
+    async fn counts_every_pretrusted_token_under_the_shared_key(token: &str) {
+        assert_eq!(
+            counted_for_pretrusted(&[token]).await,
+            vec![(TokenKey::Pretrusted, 1)]
+        );
+    }
+
+    #[tokio::test]
+    async fn adds_up_different_pretrusted_tokens_under_the_shared_key() {
+        assert_eq!(
+            counted_for_pretrusted(&["secret-one", "secret-two"]).await,
+            vec![(TokenKey::Pretrusted, 2)]
+        );
+    }
+
+    #[test]
+    fn the_shared_pretrusted_key_shows_as_v1_trusted() {
+        let key = TokenKey::Pretrusted;
+
+        for shown in [format!("{key}"), format!("{key:?}")] {
+            assert_eq!(shown, "v1:trusted");
+        }
     }
 
     #[tokio::test]
