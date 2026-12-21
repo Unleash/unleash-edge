@@ -46,7 +46,6 @@ static FEATURE_REFRESH_ERRORS: LazyLock<IntCounterVec> = LazyLock::new(|| {
     .expect("failed to register edge_feature_refresh_errors_total")
 });
 
-// Independent collectors could be scraped on opposite sides of a refresh.
 #[derive(Clone)]
 struct AppliedState {
     lock: Arc<Mutex<()>>,
@@ -79,7 +78,7 @@ static APPLIED: LazyLock<AppliedState> = LazyLock::new(|| {
         ),
         fingerprint: gauge(
             "edge_feature_state_fingerprint",
-            "First 52 bits of SHA-256 of cached features and referenced segments",
+            "First 52 bits of the xxh3 64-bit hash of cached features and referenced segments",
         ),
     };
     prometheus::register(Box::new(collector.clone())).unwrap();
@@ -207,7 +206,6 @@ mod tests {
         let expected = served_state(&cache, "first");
         assert!((0..1_i64 << 52).contains(&expected.1));
         let mut state = snapshot();
-        // The fingerprint itself must not hide an unexpected response order.
         assert_ne!(fingerprint(&state), expected.1);
         state.features.reverse();
         state.segments.as_mut().unwrap().reverse();

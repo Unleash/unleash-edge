@@ -408,8 +408,6 @@ impl DeltaRefresher {
 
         let key: String = cache_key(refresh_token);
         let _refresh_guard = self.features_cache.lock_refresh(refresh_token).await;
-        // An empty first batch creates a snapshot without a revision. Later empty
-        // batches leave the snapshot unchanged and need no additional hashing.
         let publish_snapshot = !delta.events.is_empty() || self.features_cache.get(&key).is_none();
         let max_event_id = self.features_cache.apply_delta(key.clone(), &delta);
 
@@ -795,7 +793,6 @@ mod tests {
             )
             .await;
 
-        // Reading a gauge by label would create it and hide missing publication.
         let metrics = prometheus::gather();
         let published = |name: &str| {
             metrics.iter().any(|family| {

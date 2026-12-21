@@ -59,7 +59,6 @@ pub fn filter_client_features(
     }
 }
 
-/// Preserve cache order for both client responses and the environment fingerprint.
 pub fn referenced_segments<'a>(
     features: &[ClientFeature],
     segments: Option<&'a [Segment]>,

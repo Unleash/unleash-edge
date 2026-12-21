@@ -174,9 +174,6 @@ async fn hydrate_from_persistent_storage(
     });
 
     for (key, features) in features {
-        // Skip environments that are no longer configured. Restoring them would publish
-        // per-environment gauges (revision, fingerprint) that the pruning in build_edge
-        // never removes, so they would stay stale for the life of the process.
         if !desired_envs.is_empty() && !desired_envs.contains(&key) {
             continue;
         }
@@ -1174,7 +1171,6 @@ mod tests {
             .save_features(vec![(key.clone(), features.clone())])
             .await
             .unwrap();
-        // Keep this fixture off the shared "*" series used by legacy backups.
         persister
             .save_tokens(vec![
                 unleash_edge_types::tokens::EdgeToken::try_from(format!("*:{key}.secret")).unwrap(),

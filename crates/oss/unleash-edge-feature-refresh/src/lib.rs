@@ -109,7 +109,6 @@ async fn remove_denied_token(
 ) {
     tokens.remove(&token.token);
     let _refresh_guard = features.lock_refresh(token).await;
-    // A replacement token may have been registered while eviction waited for a refresh.
     if tokens
         .iter()
         .any(|entry| entry.token.environment == token.environment)

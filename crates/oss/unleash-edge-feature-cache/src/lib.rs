@@ -19,8 +19,6 @@ pub enum UpdateType {
 
 #[derive(Debug, Clone)]
 pub struct FeatureCache {
-    // Only refreshes and evictions acquire these locks. Feature-serving requests
-    // read the cache and engine directly without waiting on a refresh lock.
     refresh_locks: DashMap<String, Arc<Mutex<()>>>,
     features: DashMap<String, ClientFeatures>,
     update_sender: broadcast::Sender<UpdateType>,
@@ -39,9 +37,6 @@ impl FeatureCache {
         }
     }
 
-    /// Hold this guard from the first cache mutation through the engine update
-    /// and metric publication. Otherwise a concurrent refresh for the same
-    /// environment could replace the snapshot before we fingerprint it.
     pub async fn lock_refresh(&self, token: &EdgeToken) -> OwnedMutexGuard<()> {
         let environment = token.environment.as_deref().unwrap_or("*");
         let lock = self
@@ -111,7 +106,6 @@ impl FeatureCache {
         {
             let mut environment_state = self.features.entry(key.clone()).or_default();
             environment_state.apply_delta(delta);
-            // Persist the revision with the snapshot. Replay cursors are saved separately.
             if revision_id.is_some() {
                 environment_state.meta = Some(unleash_types::client_features::Meta {
                     revision_id,
@@ -138,8 +132,6 @@ impl Default for FeatureCache {
     }
 }
 
-// Match ClientFeatures::apply_delta so full responses and restored snapshots
-// produce the same client JSON regardless of upstream insertion order.
 fn sort_for_serving(environment_state: &mut ClientFeatures) {
     environment_state.features.sort();
     if let Some(segments) = &mut environment_state.segments {
@@ -154,7 +146,6 @@ fn update_client_features(
 ) -> ClientFeatures {
     let updated_features =
         update_projects_from_feature_update(token, &old.features, &update.features);
-    // A wildcard refresh is authoritative, including segment removals.
     let segments = if token.projects.iter().any(|project| project == "*") {
         update.segments.clone()
     } else {
