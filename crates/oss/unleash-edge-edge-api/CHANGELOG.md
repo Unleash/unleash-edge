@@ -1,4 +1,6 @@
 
+## [unleash-edge-v20.8.0] - 2026-12-21
+
 ## [unleash-edge-v20.7.0] - 2026-12-03
 
 ### 🐛 Bug Fixes
