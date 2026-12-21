@@ -1,9 +1,9 @@
 use prometheus::core::{Collector, Desc};
 use prometheus::{IntCounterVec, IntGaugeVec, Opts, proto::MetricFamily, register_int_counter_vec};
-use sha2::{Digest, Sha256};
 use std::sync::{Arc, LazyLock, Mutex};
 use unleash_edge_feature_filters::referenced_segments;
 use unleash_types::client_features::ClientFeatures;
+use xxhash_rust::xxh3::Xxh3;
 
 const ENVIRONMENT_LABEL: &str = "environment";
 const SOURCE_LABEL: &str = "source";
@@ -87,17 +87,17 @@ static APPLIED: LazyLock<AppliedState> = LazyLock::new(|| {
 });
 
 fn fingerprint(environment_state: &ClientFeatures) -> i64 {
-    // Follow client response order without sorting or cloning the cache. Frame each
-    // record with a newline (escaped inside JSON strings) and reuse its buffer.
-    let mut hash = Sha256::new();
+    (content_hash(environment_state) >> 12) as i64
+}
+
+fn content_hash(environment_state: &ClientFeatures) -> u64 {
+    let mut hasher = Xxh3::new();
     let mut buffer = Vec::new();
     for feature in &environment_state.features {
         buffer.clear();
         serde_json::to_writer(&mut buffer, feature).unwrap();
-        hash.update(&buffer);
-        hash.update(b"\n");
+        hasher.update(&buffer);
     }
-    hash.update(b"\n");
     for segment in referenced_segments(
         &environment_state.features,
         environment_state.segments.as_deref(),
@@ -107,10 +107,9 @@ fn fingerprint(environment_state: &ClientFeatures) -> i64 {
     {
         buffer.clear();
         serde_json::to_writer(&mut buffer, segment).unwrap();
-        hash.update(&buffer);
-        hash.update(b"\n");
+        hasher.update(&buffer);
     }
-    (u64::from_be_bytes(hash.finalize()[..8].try_into().unwrap()) >> 12) as i64
+    hasher.digest()
 }
 
 pub fn observe_feature_state_warnings(environment: &str, source: &str, count: usize) {
@@ -334,6 +333,11 @@ mod tests {
         assert_eq!(read().1, fingerprint(&ClientFeatures::default()));
         cache.modify(key.into(), &token, state);
         assert_eq!(read(), expected);
+    }
+
+    #[test]
+    fn fingerprint_golden_value() {
+        assert_eq!(content_hash(&snapshot()), 8690552681331528511);
     }
 
     #[test]

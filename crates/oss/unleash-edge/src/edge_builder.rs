@@ -174,6 +174,9 @@ async fn hydrate_from_persistent_storage(
     });
 
     for (key, features) in features {
+        // Skip environments that are no longer configured. Restoring them would publish
+        // per-environment gauges (revision, fingerprint) that the pruning in build_edge
+        // never removes, so they would stay stale for the life of the process.
         if !desired_envs.is_empty() && !desired_envs.contains(&key) {
             continue;
         }

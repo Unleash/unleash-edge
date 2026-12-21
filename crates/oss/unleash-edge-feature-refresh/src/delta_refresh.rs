@@ -8,7 +8,9 @@ use chrono::Utc;
 use dashmap::DashMap;
 use etag::EntityTag;
 use eventsource_client::{Client, Error};
+use futures::FutureExt;
 use futures::StreamExt;
+use futures::stream::Peekable;
 use prometheus::{IntGaugeVec, register_int_gauge_vec};
 use reqwest::StatusCode;
 use std::collections::HashSet;
@@ -142,41 +144,107 @@ fn build_sse_stream(
     Ok(client.stream())
 }
 
+/// Upper bounds on one coalesced batch. A hydration message carries the full
+/// environment, so the byte cap keeps merged batches from growing without limit.
+const MAX_COALESCED_MESSAGES: usize = 64;
+const MAX_COALESCED_BYTES: usize = 1024 * 1024;
+
+fn is_delta_event(event: &eventsource_client::Event) -> bool {
+    event.event_type == "unleash-connected" || event.event_type == "unleash-updated"
+}
+
+fn parse_delta_event(
+    event: &eventsource_client::Event,
+    token: &EdgeToken,
+) -> Option<ClientFeaturesDelta> {
+    match serde_json::from_str(&event.data) {
+        Ok(delta) => Some(delta),
+        Err(e) => {
+            observe_feature_refresh_error(token.environment.as_deref().unwrap_or("*"), "parse");
+            warn!("Could not parse features response to internal representation: {e:?}");
+            None
+        }
+    }
+}
+
+/// Takes the next message only if it is already buffered and is a delta. Nothing
+/// is awaited, so a burst never delays the batch that is ready to apply.
+fn take_buffered_delta(
+    stream: &mut Peekable<SseStream>,
+    merged_messages: usize,
+    merged_bytes: usize,
+) -> Option<eventsource_client::Event> {
+    if merged_messages >= MAX_COALESCED_MESSAGES {
+        return None;
+    }
+    let fits = match Pin::new(&mut *stream).peek().now_or_never() {
+        Some(Some(Ok(eventsource_client::SSE::Event(next)))) => {
+            is_delta_event(next) && merged_bytes + next.data.len() <= MAX_COALESCED_BYTES
+        }
+        _ => false,
+    };
+    if !fits {
+        return None;
+    }
+    match stream.next().now_or_never() {
+        Some(Some(Ok(eventsource_client::SSE::Event(event)))) => Some(event),
+        _ => None,
+    }
+}
+
+/// Applies a delta message together with any deltas already buffered behind it, as one
+/// batch. Events keep their order, so the result matches applying them one at a time.
+/// The environment is then fingerprinted and published once per batch, not per message.
+async fn handle_delta_burst(
+    first: eventsource_client::Event,
+    stream: &mut Peekable<SseStream>,
+    delta_refresher: &Arc<DeltaRefresher>,
+    token: &EdgeToken,
+) -> Option<String> {
+    debug!(
+        "Upstream SSE event received (type: {}, id: {})",
+        first.event_type,
+        first.id.as_deref().unwrap_or("<none>")
+    );
+    let mut events = Vec::new();
+    let mut last_id = None;
+    let mut parsed_any = false;
+    let mut merged_messages = 0;
+    let mut merged_bytes = 0;
+    let mut current = Some(first);
+    while let Some(event) = current.take() {
+        merged_messages += 1;
+        merged_bytes += event.data.len();
+        if let Some(delta) = parse_delta_event(&event, token) {
+            parsed_any = true;
+            events.extend(delta.events);
+            if event.id.is_some() {
+                last_id = event.id;
+            }
+        }
+        current = take_buffered_delta(stream, merged_messages, merged_bytes);
+    }
+    if merged_messages > 1 {
+        debug!("Coalesced {merged_messages} buffered SSE messages into one batch");
+    }
+    if !parsed_any {
+        return None;
+    }
+    delta_refresher
+        .handle_client_features_delta_updated(token, ClientFeaturesDelta { events }, None)
+        .await;
+    last_id
+}
+
 async fn handle_sse(
     sse: eventsource_client::SSE,
+    stream: &mut Peekable<SseStream>,
     delta_refresher: &Arc<DeltaRefresher>,
     token: &EdgeToken,
 ) -> Option<String> {
     match sse {
-        eventsource_client::SSE::Event(event)
-            if event.event_type == "unleash-connected" || event.event_type == "unleash-updated" =>
-        {
-            debug!(
-                "Upstream SSE event received (type: {}, id: {})",
-                event.event_type,
-                event.id.as_deref().unwrap_or("<none>")
-            );
-            if event.event_type == "unleash-connected" {
-                debug!("Connected to unleash! Populating flag cache now.");
-            } else {
-                debug!("Got an unleash updated event. Updating cache.");
-            }
-
-            match serde_json::from_str(&event.data) {
-                Ok(delta) => {
-                    delta_refresher
-                        .handle_client_features_delta_updated(token, delta, None)
-                        .await;
-                    return event.id;
-                }
-                Err(e) => {
-                    observe_feature_refresh_error(
-                        token.environment.as_deref().unwrap_or("*"),
-                        "parse",
-                    );
-                    warn!("Could not parse features response to internal representation: {e:?}");
-                }
-            }
+        eventsource_client::SSE::Event(event) if is_delta_event(&event) => {
+            return handle_delta_burst(event, stream, delta_refresher, token).await;
         }
         eventsource_client::SSE::Event(event) => {
             info!("Got an SSE event that I wasn't expecting: {:#?}", event);
@@ -221,7 +289,7 @@ async fn run_stream_task_with_idle_timeout(
     idle_config: SseIdleConfig,
 ) {
     initialize_feature_refresh_metrics(token.environment.as_deref().unwrap_or("*"));
-    let mut stream: Option<SseStream> = None;
+    let mut stream: Option<Peekable<SseStream>> = None;
     let mut last_event_id: Option<String> = None;
 
     loop {
@@ -255,7 +323,7 @@ async fn run_stream_task_with_idle_timeout(
                 }
             };
 
-            stream = Some(s);
+            stream = Some(s.peekable());
             info!(
                 "SSE connected (app: {}, instance: {})",
                 client_meta_information.app_name, client_meta_information.instance_id
@@ -286,7 +354,7 @@ async fn run_stream_task_with_idle_timeout(
                         }
                         Ok(Some(Ok(sse))) => {
                             if let Some(id) =
-                                handle_sse(sse, &delta_refresher, &token).await
+                                handle_sse(sse, s, &delta_refresher, &token).await
                             {
                                 last_event_id = Some(id);
                             }
@@ -1062,6 +1130,112 @@ mod tests {
 
         drop(refresh_state_tx);
         let _ = tokio::time::timeout(StdDuration::from_secs(5), join).await;
+    }
+
+    fn sse_delta(id: &str, feature: &str) -> eventsource_client::SSE {
+        let delta = unleash_types::client_features::ClientFeaturesDelta {
+            events: vec![unleash_types::client_features::DeltaEvent::FeatureUpdated {
+                event_id: id.parse().unwrap(),
+                feature: unleash_types::client_features::ClientFeature {
+                    name: feature.into(),
+                    enabled: true,
+                    ..Default::default()
+                },
+            }],
+        };
+        eventsource_client::SSE::Event(eventsource_client::Event {
+            event_type: "unleash-updated".into(),
+            data: serde_json::to_string(&delta).unwrap(),
+            id: Some(id.into()),
+            retry: None,
+        })
+    }
+
+    fn stream_of(
+        items: Vec<eventsource_client::SSE>,
+    ) -> futures::stream::Peekable<super::SseStream> {
+        let stream: super::SseStream = Box::pin(futures::stream::iter(items.into_iter().map(Ok)));
+        FuturesStreamExt::peekable(stream)
+    }
+
+    #[tokio::test]
+    async fn buffered_deltas_are_applied_as_one_batch() {
+        let (refresher, tokens) =
+            build_delta_refresher_for_stream_test(Url::parse("http://localhost").unwrap());
+        let token = EdgeToken::try_from("*:burst-test.secret".to_string()).unwrap();
+        tokens.insert(token.token.clone(), TokenRefresh::new(token.clone(), None));
+        let mut stream = stream_of(vec![sse_delta("2", "b"), sse_delta("3", "c")]);
+
+        let last_id = super::handle_sse(sse_delta("1", "a"), &mut stream, &refresher, &token).await;
+
+        assert_eq!(last_id.as_deref(), Some("3"));
+        assert!(FuturesStreamExt::next(&mut stream).await.is_none());
+        let state = refresher.features_cache.get(&cache_key(&token)).unwrap();
+        let names: Vec<&str> = state.features.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c"]);
+        assert_eq!(state.meta.as_ref().unwrap().revision_id, Some(3));
+    }
+
+    #[tokio::test]
+    async fn burst_stops_at_a_non_delta_message_and_leaves_it_in_the_stream() {
+        let (refresher, tokens) =
+            build_delta_refresher_for_stream_test(Url::parse("http://localhost").unwrap());
+        let token = EdgeToken::try_from("*:burst-order-test.secret".to_string()).unwrap();
+        tokens.insert(token.token.clone(), TokenRefresh::new(token.clone(), None));
+        let mut stream = stream_of(vec![
+            sse_delta("2", "b"),
+            eventsource_client::SSE::Comment("keep-alive".into()),
+            sse_delta("3", "c"),
+        ]);
+
+        let last_id = super::handle_sse(sse_delta("1", "a"), &mut stream, &refresher, &token).await;
+
+        assert_eq!(last_id.as_deref(), Some("2"));
+        assert!(matches!(
+            FuturesStreamExt::next(&mut stream).await,
+            Some(Ok(eventsource_client::SSE::Comment(_)))
+        ));
+        let state = refresher.features_cache.get(&cache_key(&token)).unwrap();
+        assert_eq!(state.features.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn unparseable_message_in_a_burst_does_not_drop_the_rest() {
+        let (refresher, tokens) =
+            build_delta_refresher_for_stream_test(Url::parse("http://localhost").unwrap());
+        let token = EdgeToken::try_from("*:burst-parse-test.secret".to_string()).unwrap();
+        tokens.insert(token.token.clone(), TokenRefresh::new(token.clone(), None));
+        let broken = eventsource_client::SSE::Event(eventsource_client::Event {
+            event_type: "unleash-updated".into(),
+            data: "{not json".into(),
+            id: Some("3".into()),
+            retry: None,
+        });
+        let mut stream = stream_of(vec![sse_delta("2", "b"), broken, sse_delta("4", "c")]);
+
+        let last_id = super::handle_sse(sse_delta("1", "a"), &mut stream, &refresher, &token).await;
+
+        assert_eq!(last_id.as_deref(), Some("4"));
+        let state = refresher.features_cache.get(&cache_key(&token)).unwrap();
+        let names: Vec<&str> = state.features.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c"]);
+    }
+
+    #[tokio::test]
+    async fn burst_respects_the_byte_cap() {
+        let oversized = eventsource_client::SSE::Event(eventsource_client::Event {
+            event_type: "unleash-updated".into(),
+            data: "x".repeat(super::MAX_COALESCED_BYTES),
+            id: Some("9".into()),
+            retry: None,
+        });
+        let mut stream = stream_of(vec![oversized]);
+
+        assert!(super::take_buffered_delta(&mut stream, 1, 1).is_none());
+        assert!(matches!(
+            FuturesStreamExt::next(&mut stream).await,
+            Some(Ok(eventsource_client::SSE::Event(_)))
+        ));
     }
 
     fn build_delta_refresher_for_stream_test(

@@ -114,6 +114,7 @@ sha2 = { version = "0.11.3" }
 shadow-rs = { version = "2.0.0" }
 socket2 = { version = "0.6.7" }
 test-case = { version = "3.4.1" }
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 tokio = { version = "1.54.2", features = [ "macros", "rt-multi-thread", "tracing", "fs", "signal" ] }
 tokio-rustls = { version = "0.26.6" }
 tokio-stream = { version = "0.1.19", features = [ "sync" ] }
