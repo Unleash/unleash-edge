@@ -5,7 +5,7 @@
     "build": "esbuild src/enricher.cjs --bundle --platform=node --format=cjs --outfile=dist/enricher.cjs"
   },
   "dependencies": {
-    "semver": "^7.7.2"
+    "semver": "^7.8.6"
   },
   "devDependencies": {
     "esbuild": "^0.25.9"
