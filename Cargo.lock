@@ -5705,6 +5705,7 @@ dependencies = [
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "prometheus",
+ "rand 0.10.5",
  "regex",
  "reqwest",
  "rustls",

@@ -713,7 +713,9 @@ impl UnleashClient {
         &self,
         reports: &impl Serialize,
         token: &str,
-    ) -> EdgeResult<()> {
+    ) -> Result<(), UsageReportsNotStored> {
+        let body =
+            gzip_json(reports).map_err(|error| UsageReportsNotStored::Unsent(error.to_string()))?;
         let response = self
             .backing_client
             .post(self.urls.client_usage_url.to_string())
@@ -721,16 +723,20 @@ impl UnleashClient {
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::CONTENT_ENCODING, "gzip")
             .timeout(USAGE_REPORTS_TIMEOUT)
-            .body(gzip_json(reports)?)
+            .body(body)
             .send()
             .await
-            .map_err(|e| {
-                EdgeError::EdgeMetricsError(format!("Failed to send usage reports: {e:?}"))
+            .map_err(|error| {
+                UsageReportsNotStored::Unsent(format!("Failed to send usage reports: {error:?}"))
             })?;
-        if response.status().is_success() {
+        let status = response.status();
+        if status.is_success() {
             Ok(())
         } else {
-            Err(EdgeMetricsRequestError(response.status(), None))
+            Err(UsageReportsNotStored::Refused {
+                status,
+                retry_after: retry_after(response.headers()),
+            })
         }
     }
 
@@ -866,6 +872,36 @@ impl UnleashClient {
     }
 }
 
+#[derive(Debug)]
+pub enum UsageReportsNotStored {
+    Refused {
+        status: StatusCode,
+        retry_after: Option<std::time::Duration>,
+    },
+    Unsent(String),
+}
+
+impl std::fmt::Display for UsageReportsNotStored {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            UsageReportsNotStored::Refused { status, .. } => {
+                write!(f, "upstream answered {status}")
+            }
+            UsageReportsNotStored::Unsent(reason) => f.write_str(reason),
+        }
+    }
+}
+
+fn retry_after(headers: &HeaderMap) -> Option<std::time::Duration> {
+    headers
+        .get(header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .parse::<u64>()
+        .ok()
+        .map(std::time::Duration::from_secs)
+}
+
 fn gzip_json(body: &impl Serialize) -> EdgeResult<Vec<u8>> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     serde_json::to_writer(&mut encoder, body).map_err(|e| {
@@ -951,9 +987,54 @@ mod tests {
         assert!(
             matches!(
                 result,
-                Err(EdgeMetricsRequestError(StatusCode::NOT_FOUND, None))
+                Err(UsageReportsNotStored::Refused {
+                    status: StatusCode::NOT_FOUND,
+                    retry_after: None
+                })
             ),
             "expected the 404 to come back as an error, got {result:?}"
+        );
+    }
+
+    async fn retry_after_answered_with(value: &'static str) -> Option<std::time::Duration> {
+        let router = axum::Router::new().route(
+            "/api/client/usage",
+            axum::routing::post(move || async move {
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [(header::RETRY_AFTER, value)],
+                )
+            }),
+        );
+        let upstream = axum_test::TestServer::builder()
+            .http_transport()
+            .build(router);
+
+        match client_for(&upstream)
+            .send_usage_reports(&json!({"reports": []}), "*:development.backend-token")
+            .await
+        {
+            Err(UsageReportsNotStored::Refused {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                retry_after,
+            }) => retry_after,
+            other => panic!("expected a refused 429, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn passes_on_how_many_seconds_upstream_asks_to_wait() {
+        assert_eq!(
+            retry_after_answered_with("120").await,
+            Some(std::time::Duration::from_secs(120))
+        );
+    }
+
+    #[tokio::test]
+    async fn ignores_a_retry_after_that_is_not_in_seconds() {
+        assert_eq!(
+            retry_after_answered_with("Wed, 21 Oct 2026 07:28:00 GMT").await,
+            None
         );
     }
 }
