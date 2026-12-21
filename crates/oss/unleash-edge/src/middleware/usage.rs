@@ -337,31 +337,28 @@ pub(crate) fn create_usage_tasks(
     unleash_client: Arc<UnleashClient>,
     token_cache: Arc<TokenCache>,
 ) -> [BackgroundTask; 2] {
-    let sealed_windows = SealedWindows::default();
-    let (window_sealed, window_sealed_receiver) = watch::channel(());
+    let pending_reports = PendingReports::default();
+    let (report_queued, report_queued_receiver) = watch::channel(());
     [
         create_swap_and_seal_usage_windows_task(
             current_window,
-            sealed_windows.clone(),
-            window_sealed,
-        ),
-        create_send_consumption_usage_task(
-            sealed_windows,
-            window_sealed_receiver,
             Reporter::new(edge_id, origin),
-            move |report| {
-                let unleash_client = unleash_client.clone();
-                let token_cache = token_cache.clone();
-                async move { send_upstream(&unleash_client, &token_cache, report).await }
-            },
+            pending_reports.clone(),
+            report_queued,
         ),
+        create_send_usage_reports_task(pending_reports, report_queued_receiver, move |report| {
+            let unleash_client = unleash_client.clone();
+            let token_cache = token_cache.clone();
+            async move { send_upstream(&unleash_client, &token_cache, report).await }
+        }),
     ]
 }
 
 fn create_swap_and_seal_usage_windows_task(
     current_window: CurrentWindow,
-    sealed_windows: SealedWindows,
-    window_sealed: watch::Sender<()>,
+    mut reporter: Reporter,
+    pending_reports: PendingReports,
+    report_queued: watch::Sender<()>,
 ) -> BackgroundTask {
     let mut opened_at = SystemTime::now();
     Box::pin(async move {
@@ -371,39 +368,38 @@ fn create_swap_and_seal_usage_windows_task(
             ticks.tick().await;
             let sealed_at = SystemTime::now();
             let old_window = current_window.swap().await;
-            sealed_windows.push(old_window.seal(Period {
+            pending_reports.push(reporter.report(old_window.seal(Period {
                 from: opened_at,
                 to: sealed_at,
-            }));
-            window_sealed.send_replace(());
+            })));
+            report_queued.send_replace(());
             opened_at = sealed_at;
         }
     })
 }
 
 #[derive(Clone, Default)]
-struct SealedWindows(Arc<Mutex<VecDeque<SealedWindow>>>);
+struct PendingReports(Arc<Mutex<VecDeque<Report>>>);
 
-impl SealedWindows {
-    fn push(&self, window: SealedWindow) {
+impl PendingReports {
+    fn push(&self, report: Report) {
         match self.0.lock() {
-            Ok(mut windows) => windows.push_back(window),
-            Err(poisoned) => poisoned.into_inner().push_back(window),
+            Ok(mut reports) => reports.push_back(report),
+            Err(poisoned) => poisoned.into_inner().push_back(report),
         }
     }
 
-    fn take_all(&self) -> VecDeque<SealedWindow> {
+    fn take_all(&self) -> VecDeque<Report> {
         match self.0.lock() {
-            Ok(mut windows) => std::mem::take(&mut *windows),
+            Ok(mut reports) => std::mem::take(&mut *reports),
             Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
         }
     }
 }
 
-fn create_send_consumption_usage_task<SendReport, Sending>(
-    sealed_windows: SealedWindows,
-    mut window_sealed: watch::Receiver<()>,
-    mut reporter: Reporter,
+fn create_send_usage_reports_task<SendReport, Sending>(
+    pending_reports: PendingReports,
+    mut report_queued: watch::Receiver<()>,
     send: SendReport,
 ) -> BackgroundTask
 where
@@ -411,9 +407,9 @@ where
     Sending: Future<Output = ()> + Send,
 {
     Box::pin(async move {
-        while window_sealed.changed().await.is_ok() {
-            for window in sealed_windows.take_all() {
-                send(reporter.report(window)).await;
+        while report_queued.changed().await.is_ok() {
+            for report in pending_reports.take_all() {
+                send(report).await;
             }
         }
     })
@@ -1003,7 +999,8 @@ mod tests {
         let current_window = CurrentWindow::default();
         let swapping_and_sealing = tokio::spawn(create_swap_and_seal_usage_windows_task(
             current_window.clone(),
-            SealedWindows::default(),
+            Reporter::new(edge_id(), Hosting::SelfHosted),
+            PendingReports::default(),
             watch::Sender::new(()),
         ));
         let start = Instant::now();
@@ -1029,12 +1026,13 @@ mod tests {
         swapping_and_sealing.abort();
     }
 
-    async fn seal_windows_counting(requests_per_window: &[u64]) -> Vec<SealedWindow> {
+    async fn seal_windows_counting(requests_per_window: &[u64]) -> Vec<Report> {
         let current_window = CurrentWindow::default();
-        let sealed_windows = SealedWindows::default();
+        let pending_reports = PendingReports::default();
         let swapping_and_sealing = tokio::spawn(create_swap_and_seal_usage_windows_task(
             current_window.clone(),
-            sealed_windows.clone(),
+            Reporter::new(edge_id(), Hosting::SelfHosted),
+            pending_reports.clone(),
             watch::Sender::new(()),
         ));
         let token = TokenKey::V2(SELECTOR.into());
@@ -1049,74 +1047,76 @@ mod tests {
         }
         swapping_and_sealing.abort();
 
-        sealed_windows
-            .0
-            .lock()
-            .expect("no test panicked holding the lock")
-            .drain(..)
-            .collect()
+        pending_reports.take_all().into()
+    }
+
+    fn frontend_requests_in(report: &Report) -> u64 {
+        report
+            .tokens
+            .get(&TokenKey::V2(SELECTOR.into()))
+            .and_then(|counts| counts.frontend)
+            .unwrap_or(0)
     }
 
     #[tokio::test(start_paused = true)]
-    async fn seals_the_counts_of_the_old_window_onto_the_queue() {
-        let sealed = seal_windows_counting(&[3]).await;
+    async fn queues_a_report_with_the_counts_of_the_old_window() {
+        let queued = seal_windows_counting(&[3]).await;
 
-        assert_eq!(sealed.len(), 1);
-        assert_eq!(
-            counted(
-                &sealed[0].counts,
-                &TokenKey::V2(SELECTOR.into()),
-                BillableRequest::Frontend
-            ),
-            3
-        );
+        assert_eq!(queued.len(), 1);
+        assert_eq!(frontend_requests_in(&queued[0]), 3);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn queues_sealed_windows_oldest_first() {
-        let sealed = seal_windows_counting(&[1, 2, 3]).await;
+    async fn queues_reports_oldest_first() {
+        let queued = seal_windows_counting(&[1, 2, 3]).await;
 
-        let counts: Vec<u64> = sealed
-            .iter()
-            .map(|window| {
-                counted(
-                    &window.counts,
-                    &TokenKey::V2(SELECTOR.into()),
-                    BillableRequest::Frontend,
-                )
-            })
-            .collect();
+        let counts: Vec<u64> = queued.iter().map(frontend_requests_in).collect();
         assert_eq!(counts, vec![1, 2, 3]);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn each_sealed_window_starts_where_the_previous_one_ended() {
-        let sealed = seal_windows_counting(&[0, 0, 0]).await;
+    async fn numbers_queued_reports_from_zero_up() {
+        let queued = seal_windows_counting(&[0, 0, 0]).await;
 
-        assert_eq!(sealed.len(), 3);
-        for window in &sealed {
-            assert!(window.period.from <= window.period.to);
+        let numbered: Vec<(Ulid, u64)> = queued
+            .iter()
+            .map(|report| (report.edge_id, report.seq))
+            .collect();
+        assert_eq!(
+            numbered,
+            vec![(edge_id(), 0), (edge_id(), 1), (edge_id(), 2)]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_queued_report_starts_where_the_previous_one_ended() {
+        let queued = seal_windows_counting(&[0, 0, 0]).await;
+
+        let periods: Vec<[u64; 2]> = queued.iter().map(|report| report.period).collect();
+        assert_eq!(periods.len(), 3);
+        for [from, to] in &periods {
+            assert!(from <= to);
         }
-        for pair in sealed.windows(2) {
-            assert_eq!(pair[1].period.from, pair[0].period.to);
+        for pair in periods.windows(2) {
+            assert_eq!(pair[1][0], pair[0][1]);
         }
     }
 
     #[tokio::test(start_paused = true)]
     async fn sends_one_report_for_each_sealed_window() {
         let current_window = CurrentWindow::default();
-        let sealed_windows = SealedWindows::default();
-        let (window_sealed, window_sealed_receiver) = watch::channel(());
+        let pending_reports = PendingReports::default();
+        let (report_queued, report_queued_receiver) = watch::channel(());
         let sent = Arc::new(Mutex::new(Vec::new()));
         let swapping_and_sealing = tokio::spawn(create_swap_and_seal_usage_windows_task(
             current_window.clone(),
-            sealed_windows.clone(),
-            window_sealed,
-        ));
-        let sending = tokio::spawn(create_send_consumption_usage_task(
-            sealed_windows.clone(),
-            window_sealed_receiver,
             Reporter::new(edge_id(), Hosting::SelfHosted),
+            pending_reports.clone(),
+            report_queued,
+        ));
+        let sending = tokio::spawn(create_send_usage_reports_task(
+            pending_reports.clone(),
+            report_queued_receiver,
             {
                 let sent = sent.clone();
                 move |report: Report| {
@@ -1135,12 +1135,7 @@ mod tests {
             *sent.lock().expect("no test panicked holding the lock"),
             vec![(edge_id(), 0), (edge_id(), 1)]
         );
-        let queued = sealed_windows
-            .0
-            .lock()
-            .expect("no test panicked holding the lock")
-            .len();
-        assert_eq!(queued, 0);
+        assert!(pending_reports.take_all().is_empty());
         swapping_and_sealing.abort();
         sending.abort();
     }
@@ -1241,21 +1236,6 @@ mod tests {
                     "via": []
                 }]
             })
-        );
-    }
-
-    #[test]
-    fn numbers_reports_from_zero_up_under_the_same_edge_id() {
-        let mut reporter = Reporter::new(edge_id(), Hosting::SelfHosted);
-
-        let reports: Vec<(Ulid, u64)> = (0..3)
-            .map(|_| reporter.report(sealed_between(0, 60_000, OpenWindow::default())))
-            .map(|report| (report.edge_id, report.seq))
-            .collect();
-
-        assert_eq!(
-            reports,
-            vec![(edge_id(), 0), (edge_id(), 1), (edge_id(), 2)]
         );
     }
 
