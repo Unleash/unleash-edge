@@ -167,7 +167,7 @@ jobs:
               exit 0
             fi
 
-            log="$(git log --no-merges --format=%s%n%b "${range}" || true)"
+            log_range="${range}"
           else
             if ! git rev-list --max-count=1 "origin/${MAIN_BRANCH}" >/dev/null; then
               echo "level=none" >> "$GITHUB_OUTPUT"
@@ -175,18 +175,29 @@ jobs:
               exit 0
             fi
 
-            log="$(git log --no-merges --format=%s%n%b "origin/${MAIN_BRANCH}" || true)"
+            log_range="origin/${MAIN_BRANCH}"
           fi
+
+          # Only commit subjects decide the bump type. Bodies can contain pasted
+          # upstream changelogs (Dependabot), whose lines look like "feat(x): ...".
+          # A breaking change is a conventional-commit footer, matched case-sensitively.
+          subjects="$(git log --no-merges --format=%s "${log_range}")"
+          bodies="$(git log --no-merges --format=%b "${log_range}")"
+
+          # Do not pipe into `grep -q`: it exits on the first match, the producer
+          # then gets SIGPIPE, and `set -o pipefail` turns the match into a failure.
+          # Here-strings plus output to /dev/null let grep read all of its input.
+          matches() {
+            grep -E "$2" <<< "$1" >/dev/null
+          }
 
           level="none"
 
-          if echo "${log}" | grep -Eiq 'BREAKING[ -]CHANGE'; then
+          if matches "${subjects}" '^[a-z]+(\([^)]+\))?!:' || matches "${bodies}" '^BREAKING[ -]CHANGE:'; then
             level="major"
-          elif echo "${log}" | grep -Eq '^[a-z]+(\([^)]+\))?!:'; then
-            level="major"
-          elif echo "${log}" | grep -Eq '^feat(\([^)]+\))?:'; then
+          elif matches "${subjects}" '^feat(\([^)]+\))?:'; then
             level="minor"
-          elif echo "${log}" | grep -Eq '^(fix|perf|refactor|dep-update)(\([^)]+\))?:|^build\(deps[^)]*\):'; then
+          elif matches "${subjects}" '^(fix|perf|refactor|dep-update)(\([^)]+\))?:|^build\(deps[^)]*\):'; then
             level="patch"
           fi
 
