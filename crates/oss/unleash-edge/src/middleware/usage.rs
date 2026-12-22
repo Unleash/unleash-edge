@@ -5,20 +5,21 @@ use axum::middleware::Next;
 use axum::response::Response;
 use dashmap::DashMap;
 use http::{HeaderMap, StatusCode};
+use rand::{RngExt, rng};
 use serde::{Serialize, Serializer};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep};
 use tracing::{error, warn};
 use ulid::Ulid;
 use unleash_edge_cli::EdgeMode;
-use unleash_edge_http_client::UnleashClient;
 use unleash_edge_http_client::instance_data::find_first_valid_token;
+use unleash_edge_http_client::{UnleashClient, UsageReportsNotStored};
 use unleash_edge_types::headers::UNLEASH_INTERVAL;
 use unleash_edge_types::metrics::instance_data::Hosting;
 use unleash_edge_types::tokens::{EdgeToken, redacted_token};
@@ -337,22 +338,23 @@ pub(crate) fn create_usage_tasks(
     unleash_client: Arc<UnleashClient>,
     token_cache: Arc<TokenCache>,
 ) -> [BackgroundTask; 2] {
-    let sealed_windows = SealedWindows::default();
-    let (window_sealed, window_sealed_receiver) = watch::channel(());
+    let pending_reports = PendingReports::default();
+    let (report_queued, report_queued_receiver) = watch::channel(());
     [
         create_swap_and_seal_usage_windows_task(
             current_window,
-            sealed_windows.clone(),
-            window_sealed,
-        ),
-        create_send_consumption_usage_task(
-            sealed_windows,
-            window_sealed_receiver,
             Reporter::new(edge_id, origin),
-            move |report| {
+            pending_reports.clone(),
+            report_queued,
+        ),
+        create_send_usage_reports_task(
+            pending_reports,
+            report_queued_receiver,
+            Backoff::new(full_jitter),
+            move |report: Arc<Report>| {
                 let unleash_client = unleash_client.clone();
                 let token_cache = token_cache.clone();
-                async move { send_upstream(&unleash_client, &token_cache, report).await }
+                async move { send_upstream(&unleash_client, &token_cache, &report).await }
             },
         ),
     ]
@@ -360,8 +362,9 @@ pub(crate) fn create_usage_tasks(
 
 fn create_swap_and_seal_usage_windows_task(
     current_window: CurrentWindow,
-    sealed_windows: SealedWindows,
-    window_sealed: watch::Sender<()>,
+    mut reporter: Reporter,
+    pending_reports: PendingReports,
+    report_queued: watch::Sender<()>,
 ) -> BackgroundTask {
     let mut opened_at = SystemTime::now();
     Box::pin(async move {
@@ -371,68 +374,174 @@ fn create_swap_and_seal_usage_windows_task(
             ticks.tick().await;
             let sealed_at = SystemTime::now();
             let old_window = current_window.swap().await;
-            sealed_windows.push(old_window.seal(Period {
+            pending_reports.push(reporter.report(old_window.seal(Period {
                 from: opened_at,
                 to: sealed_at,
-            }));
-            window_sealed.send_replace(());
+            })));
+            report_queued.send_replace(());
             opened_at = sealed_at;
         }
     })
 }
 
 #[derive(Clone, Default)]
-struct SealedWindows(Arc<Mutex<VecDeque<SealedWindow>>>);
+struct PendingReports(Arc<Mutex<VecDeque<Arc<Report>>>>);
 
-impl SealedWindows {
-    fn push(&self, window: SealedWindow) {
-        match self.0.lock() {
-            Ok(mut windows) => windows.push_back(window),
-            Err(poisoned) => poisoned.into_inner().push_back(window),
-        }
+impl PendingReports {
+    fn lock(&self) -> MutexGuard<'_, VecDeque<Arc<Report>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn take_all(&self) -> VecDeque<SealedWindow> {
-        match self.0.lock() {
-            Ok(mut windows) => std::mem::take(&mut *windows),
-            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
-        }
+    fn push(&self, report: Report) {
+        self.lock().push_back(Arc::new(report));
+    }
+
+    fn oldest(&self) -> Option<Arc<Report>> {
+        self.lock().front().cloned()
+    }
+
+    fn remove_oldest(&self) {
+        self.lock().pop_front();
     }
 }
 
-fn create_send_consumption_usage_task<SendReport, Sending>(
-    sealed_windows: SealedWindows,
-    mut window_sealed: watch::Receiver<()>,
-    mut reporter: Reporter,
+fn create_send_usage_reports_task<SendReport, Sending>(
+    pending_reports: PendingReports,
+    mut report_queued: watch::Receiver<()>,
+    mut backoff: Backoff,
     send: SendReport,
 ) -> BackgroundTask
 where
-    SendReport: Fn(Report) -> Sending + Send + 'static,
-    Sending: Future<Output = ()> + Send,
+    SendReport: Fn(Arc<Report>) -> Sending + Send + 'static,
+    Sending: Future<Output = Delivery> + Send,
 {
     Box::pin(async move {
-        while window_sealed.changed().await.is_ok() {
-            for window in sealed_windows.take_all() {
-                send(reporter.report(window)).await;
+        loop {
+            let Some(report) = pending_reports.oldest() else {
+                if report_queued.changed().await.is_err() {
+                    return;
+                }
+                continue;
+            };
+            let (edge_id, seq) = (report.edge_id, report.seq);
+            match send(report).await {
+                Delivery::Stored => {
+                    pending_reports.remove_oldest();
+                    backoff.reset();
+                }
+                Delivery::Unstorable(reason) => {
+                    warn!("Dropped usage report {seq} of Edge {edge_id}: {reason}");
+                    pending_reports.remove_oldest();
+                }
+                Delivery::Blocked(reason) => {
+                    let wait = backoff.next_wait(None);
+                    error!(
+                        "Usage report {seq} of Edge {edge_id} was not stored, retrying in {wait:?}: {reason}"
+                    );
+                    sleep(wait).await;
+                }
+                Delivery::NotStoredYet {
+                    reason,
+                    retry_after,
+                } => {
+                    let wait = backoff.next_wait(retry_after);
+                    warn!(
+                        "Usage report {seq} of Edge {edge_id} was not stored, retrying in {wait:?}: {reason}"
+                    );
+                    sleep(wait).await;
+                }
             }
         }
     })
 }
 
-async fn send_upstream(unleash_client: &UnleashClient, token_cache: &TokenCache, report: Report) {
-    let (edge_id, seq) = (report.edge_id, report.seq);
+#[derive(Debug, PartialEq)]
+enum Delivery {
+    Stored,
+    Unstorable(String),
+    Blocked(String),
+    NotStoredYet {
+        reason: String,
+        retry_after: Option<Duration>,
+    },
+}
+
+impl From<Result<(), UsageReportsNotStored>> for Delivery {
+    fn from(result: Result<(), UsageReportsNotStored>) -> Self {
+        let Err(error) = result else {
+            return Delivery::Stored;
+        };
+        let reason = error.to_string();
+        match error {
+            UsageReportsNotStored::Refused {
+                status: StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE,
+                ..
+            } => Delivery::Unstorable(reason),
+            UsageReportsNotStored::Refused {
+                status: StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND,
+                ..
+            } => Delivery::Blocked(reason),
+            UsageReportsNotStored::Refused { retry_after, .. } => Delivery::NotStoredYet {
+                reason,
+                retry_after,
+            },
+            UsageReportsNotStored::Unsent(_) => Delivery::NotStoredYet {
+                reason,
+                retry_after: None,
+            },
+        }
+    }
+}
+
+struct Backoff {
+    limit: Duration,
+    jitter: fn(Duration) -> Duration,
+}
+
+impl Backoff {
+    const FIRST_LIMIT: Duration = Duration::from_secs(1);
+    const LONGEST_LIMIT: Duration = Duration::from_secs(300);
+
+    fn new(jitter: fn(Duration) -> Duration) -> Self {
+        Backoff {
+            limit: Self::FIRST_LIMIT,
+            jitter,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.limit = Self::FIRST_LIMIT;
+    }
+
+    fn next_wait(&mut self, retry_after: Option<Duration>) -> Duration {
+        let wait = match retry_after {
+            Some(asked) => asked.min(Self::LONGEST_LIMIT),
+            None => (self.jitter)(self.limit),
+        };
+        self.limit = (self.limit * 2).min(Self::LONGEST_LIMIT);
+        wait
+    }
+}
+
+fn full_jitter(limit: Duration) -> Duration {
+    rng().random_range(Duration::ZERO..=limit)
+}
+
+async fn send_upstream(
+    unleash_client: &UnleashClient,
+    token_cache: &TokenCache,
+    report: &Report,
+) -> Delivery {
     let Some(token) = find_first_valid_token(token_cache) else {
-        warn!(
-            "Dropped usage report {seq} of Edge {edge_id}: no validated backend token to send it with"
-        );
-        return;
+        return Delivery::NotStoredYet {
+            reason: "no validated backend token to send it with".into(),
+            retry_after: None,
+        };
     };
-    if let Err(error) = unleash_client
+    unleash_client
         .send_usage_reports(&UsageReports::from(report), &token)
         .await
-    {
-        warn!("Dropped usage report {seq} of Edge {edge_id}: {error}");
-    }
+        .into()
 }
 
 struct Reporter {
@@ -478,18 +587,18 @@ struct Report {
 }
 
 #[derive(Serialize)]
-struct UsageReports {
-    reports: Vec<ReportEnvelope>,
+struct UsageReports<'a> {
+    reports: Vec<ReportEnvelope<'a>>,
 }
 
 #[derive(Serialize)]
-struct ReportEnvelope {
-    report: Report,
+struct ReportEnvelope<'a> {
+    report: &'a Report,
     via: Vec<Ulid>,
 }
 
-impl From<Report> for UsageReports {
-    fn from(report: Report) -> Self {
+impl<'a> From<&'a Report> for UsageReports<'a> {
+    fn from(report: &'a Report) -> Self {
         UsageReports {
             reports: vec![ReportEnvelope {
                 report,
@@ -554,6 +663,7 @@ mod tests {
     use tokio::time::timeout;
     use tracing_test::traced_test;
     use unleash_edge_cli::CliArgs;
+    use unleash_edge_http_client::ClientMetaInformation;
     use unleash_edge_types::metrics::instance_data::EdgeInstanceData;
 
     #[test_case(None, None ; "missing")]
@@ -1003,7 +1113,8 @@ mod tests {
         let current_window = CurrentWindow::default();
         let swapping_and_sealing = tokio::spawn(create_swap_and_seal_usage_windows_task(
             current_window.clone(),
-            SealedWindows::default(),
+            Reporter::new(edge_id(), Hosting::SelfHosted),
+            PendingReports::default(),
             watch::Sender::new(()),
         ));
         let start = Instant::now();
@@ -1029,12 +1140,13 @@ mod tests {
         swapping_and_sealing.abort();
     }
 
-    async fn seal_windows_counting(requests_per_window: &[u64]) -> Vec<SealedWindow> {
+    async fn seal_windows_counting(requests_per_window: &[u64]) -> Vec<Arc<Report>> {
         let current_window = CurrentWindow::default();
-        let sealed_windows = SealedWindows::default();
+        let pending_reports = PendingReports::default();
         let swapping_and_sealing = tokio::spawn(create_swap_and_seal_usage_windows_task(
             current_window.clone(),
-            sealed_windows.clone(),
+            Reporter::new(edge_id(), Hosting::SelfHosted),
+            pending_reports.clone(),
             watch::Sender::new(()),
         ));
         let token = TokenKey::V2(SELECTOR.into());
@@ -1049,81 +1161,87 @@ mod tests {
         }
         swapping_and_sealing.abort();
 
-        sealed_windows
-            .0
-            .lock()
-            .expect("no test panicked holding the lock")
-            .drain(..)
-            .collect()
+        pending_reports.lock().drain(..).collect()
+    }
+
+    fn frontend_requests_in(report: &Report) -> u64 {
+        report
+            .tokens
+            .get(&TokenKey::V2(SELECTOR.into()))
+            .and_then(|counts| counts.frontend)
+            .unwrap_or(0)
     }
 
     #[tokio::test(start_paused = true)]
-    async fn seals_the_counts_of_the_old_window_onto_the_queue() {
-        let sealed = seal_windows_counting(&[3]).await;
+    async fn queues_a_report_with_the_counts_of_the_old_window() {
+        let queued = seal_windows_counting(&[3]).await;
 
-        assert_eq!(sealed.len(), 1);
-        assert_eq!(
-            counted(
-                &sealed[0].counts,
-                &TokenKey::V2(SELECTOR.into()),
-                BillableRequest::Frontend
-            ),
-            3
-        );
+        assert_eq!(queued.len(), 1);
+        assert_eq!(frontend_requests_in(&queued[0]), 3);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn queues_sealed_windows_oldest_first() {
-        let sealed = seal_windows_counting(&[1, 2, 3]).await;
+    async fn queues_reports_oldest_first() {
+        let queued = seal_windows_counting(&[1, 2, 3]).await;
 
-        let counts: Vec<u64> = sealed
+        let counts: Vec<u64> = queued
             .iter()
-            .map(|window| {
-                counted(
-                    &window.counts,
-                    &TokenKey::V2(SELECTOR.into()),
-                    BillableRequest::Frontend,
-                )
-            })
+            .map(|report| frontend_requests_in(report))
             .collect();
         assert_eq!(counts, vec![1, 2, 3]);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn each_sealed_window_starts_where_the_previous_one_ended() {
-        let sealed = seal_windows_counting(&[0, 0, 0]).await;
+    async fn numbers_queued_reports_from_zero_up() {
+        let queued = seal_windows_counting(&[0, 0, 0]).await;
 
-        assert_eq!(sealed.len(), 3);
-        for window in &sealed {
-            assert!(window.period.from <= window.period.to);
+        let numbered: Vec<(Ulid, u64)> = queued
+            .iter()
+            .map(|report| (report.edge_id, report.seq))
+            .collect();
+        assert_eq!(
+            numbered,
+            vec![(edge_id(), 0), (edge_id(), 1), (edge_id(), 2)]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_queued_report_starts_where_the_previous_one_ended() {
+        let queued = seal_windows_counting(&[0, 0, 0]).await;
+
+        let periods: Vec<[u64; 2]> = queued.iter().map(|report| report.period).collect();
+        assert_eq!(periods.len(), 3);
+        for [from, to] in &periods {
+            assert!(from <= to);
         }
-        for pair in sealed.windows(2) {
-            assert_eq!(pair[1].period.from, pair[0].period.to);
+        for pair in periods.windows(2) {
+            assert_eq!(pair[1][0], pair[0][1]);
         }
     }
 
     #[tokio::test(start_paused = true)]
     async fn sends_one_report_for_each_sealed_window() {
         let current_window = CurrentWindow::default();
-        let sealed_windows = SealedWindows::default();
-        let (window_sealed, window_sealed_receiver) = watch::channel(());
+        let pending_reports = PendingReports::default();
+        let (report_queued, report_queued_receiver) = watch::channel(());
         let sent = Arc::new(Mutex::new(Vec::new()));
         let swapping_and_sealing = tokio::spawn(create_swap_and_seal_usage_windows_task(
             current_window.clone(),
-            sealed_windows.clone(),
-            window_sealed,
-        ));
-        let sending = tokio::spawn(create_send_consumption_usage_task(
-            sealed_windows.clone(),
-            window_sealed_receiver,
             Reporter::new(edge_id(), Hosting::SelfHosted),
+            pending_reports.clone(),
+            report_queued,
+        ));
+        let sending = tokio::spawn(create_send_usage_reports_task(
+            pending_reports.clone(),
+            report_queued_receiver,
+            Backoff::new(full_jitter),
             {
                 let sent = sent.clone();
-                move |report: Report| {
+                move |report: Arc<Report>| {
                     sent.lock()
                         .expect("no test panicked holding the lock")
                         .push((report.edge_id, report.seq));
-                    async {}
+                    async { Delivery::Stored }
                 }
             },
         ));
@@ -1135,14 +1253,260 @@ mod tests {
             *sent.lock().expect("no test panicked holding the lock"),
             vec![(edge_id(), 0), (edge_id(), 1)]
         );
-        let queued = sealed_windows
-            .0
-            .lock()
-            .expect("no test panicked holding the lock")
-            .len();
-        assert_eq!(queued, 0);
+        assert!(pending_reports.oldest().is_none());
         swapping_and_sealing.abort();
         sending.abort();
+    }
+
+    fn not_stored_yet() -> Delivery {
+        Delivery::NotStoredYet {
+            reason: "upstream answered 503 Service Unavailable".into(),
+            retry_after: None,
+        }
+    }
+
+    fn asked_to_wait(seconds: u64) -> Delivery {
+        Delivery::NotStoredYet {
+            reason: "upstream answered 429 Too Many Requests".into(),
+            retry_after: Some(Duration::from_secs(seconds)),
+        }
+    }
+
+    async fn attempts_answered_with(
+        reports: usize,
+        answers: Vec<Delivery>,
+    ) -> (Vec<(u64, u64)>, PendingReports) {
+        let pending_reports = PendingReports::default();
+        let mut reporter = Reporter::new(edge_id(), Hosting::SelfHosted);
+        for _ in 0..reports {
+            pending_reports.push(reporter.report(sealed_between(0, 60_000, OpenWindow::default())));
+        }
+        let answers = Arc::new(Mutex::new(VecDeque::from(answers)));
+        let attempts = Arc::new(Mutex::new(Vec::new()));
+        let (_report_queued, report_queued_receiver) = watch::channel(());
+        let start = Instant::now();
+        let shipping = tokio::spawn(create_send_usage_reports_task(
+            pending_reports.clone(),
+            report_queued_receiver,
+            Backoff::new(|limit| limit),
+            {
+                let attempts = attempts.clone();
+                move |report: Arc<Report>| {
+                    attempts
+                        .lock()
+                        .expect("no test panicked holding the lock")
+                        .push((report.seq, start.elapsed().as_secs()));
+                    let answer = answers
+                        .lock()
+                        .expect("no test panicked holding the lock")
+                        .pop_front()
+                        .unwrap_or(Delivery::Stored);
+                    async move { answer }
+                }
+            },
+        ));
+
+        tokio::time::sleep(Duration::from_secs(3_600)).await;
+        shipping.abort();
+
+        let attempts = attempts
+            .lock()
+            .expect("no test panicked holding the lock")
+            .clone();
+        (attempts, pending_reports)
+    }
+
+    fn seqs_sent(attempts: &[(u64, u64)]) -> Vec<u64> {
+        attempts.iter().map(|(seq, _)| *seq).collect()
+    }
+
+    fn seconds_between(attempts: &[(u64, u64)]) -> Vec<u64> {
+        attempts
+            .windows(2)
+            .map(|pair| pair[1].1 - pair[0].1)
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retries_the_oldest_report_until_upstream_stores_it() {
+        let (attempts, pending_reports) =
+            attempts_answered_with(2, vec![not_stored_yet(), not_stored_yet()]).await;
+
+        assert_eq!(seqs_sent(&attempts), vec![0, 0, 0, 1]);
+        assert!(pending_reports.oldest().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waits_twice_as_long_after_each_failure_up_to_five_minutes() {
+        let failures = std::iter::repeat_with(not_stored_yet).take(10).collect();
+
+        let (attempts, _) = attempts_answered_with(1, failures).await;
+
+        assert_eq!(
+            seconds_between(&attempts),
+            vec![1, 2, 4, 8, 16, 32, 64, 128, 256, 300]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waits_one_second_again_after_a_report_is_stored() {
+        let (attempts, _) = attempts_answered_with(
+            2,
+            vec![not_stored_yet(), Delivery::Stored, not_stored_yet()],
+        )
+        .await;
+
+        assert_eq!(seqs_sent(&attempts), vec![0, 0, 1, 1]);
+        assert_eq!(seconds_between(&attempts), vec![1, 0, 1]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waits_as_long_as_upstream_asks() {
+        let (attempts, _) = attempts_answered_with(1, vec![asked_to_wait(10)]).await;
+
+        assert_eq!(seconds_between(&attempts), vec![10]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waits_at_most_five_minutes_when_upstream_asks_for_longer() {
+        let (attempts, _) = attempts_answered_with(1, vec![asked_to_wait(3_600)]).await;
+
+        assert_eq!(seconds_between(&attempts), vec![300]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[traced_test]
+    async fn drops_a_report_upstream_can_never_store_and_sends_the_next() {
+        let (attempts, pending_reports) = attempts_answered_with(
+            2,
+            vec![Delivery::Unstorable(
+                "upstream answered 400 Bad Request".into(),
+            )],
+        )
+        .await;
+
+        assert_eq!(attempts, vec![(0, 0), (1, 0)]);
+        assert!(pending_reports.oldest().is_none());
+        assert!(logs_contain(
+            "Dropped usage report 0 of Edge 01ARZ3NDEKTSV4RRFFQ69G5FAV: upstream answered 400 Bad Request"
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[traced_test]
+    async fn keeps_retrying_a_report_upstream_blocks() {
+        let (attempts, _) = attempts_answered_with(
+            1,
+            vec![Delivery::Blocked(
+                "upstream answered 401 Unauthorized".into(),
+            )],
+        )
+        .await;
+
+        assert_eq!(attempts, vec![(0, 0), (0, 1)]);
+        assert!(logs_contain(
+            "Usage report 0 of Edge 01ARZ3NDEKTSV4RRFFQ69G5FAV was not stored, retrying in 1s: upstream answered 401 Unauthorized"
+        ));
+    }
+
+    fn refused(status: StatusCode, retry_after: Option<Duration>) -> Delivery {
+        Delivery::from(Err(UsageReportsNotStored::Refused {
+            status,
+            retry_after,
+        }))
+    }
+
+    #[test]
+    fn a_success_means_the_report_is_stored() {
+        assert_eq!(Delivery::from(Ok(())), Delivery::Stored);
+    }
+
+    #[test_case(StatusCode::BAD_REQUEST ; "bad request")]
+    #[test_case(StatusCode::PAYLOAD_TOO_LARGE ; "payload too large")]
+    fn a_report_upstream_rejects_as_malformed_or_too_large_is_unstorable(status: StatusCode) {
+        assert_eq!(
+            refused(status, None),
+            Delivery::Unstorable(format!("upstream answered {status}"))
+        );
+    }
+
+    #[test_case(StatusCode::UNAUTHORIZED ; "unauthorized")]
+    #[test_case(StatusCode::FORBIDDEN ; "forbidden")]
+    #[test_case(StatusCode::NOT_FOUND ; "not found")]
+    fn a_report_upstream_refuses_to_take_is_blocked(status: StatusCode) {
+        assert_eq!(
+            refused(status, None),
+            Delivery::Blocked(format!("upstream answered {status}"))
+        );
+    }
+
+    #[test_case(StatusCode::TOO_MANY_REQUESTS ; "too many requests")]
+    #[test_case(StatusCode::REQUEST_TIMEOUT ; "request timeout")]
+    #[test_case(StatusCode::INTERNAL_SERVER_ERROR ; "internal server error")]
+    #[test_case(StatusCode::BAD_GATEWAY ; "bad gateway")]
+    #[test_case(StatusCode::SERVICE_UNAVAILABLE ; "service unavailable")]
+    fn other_refusals_are_retried_when_upstream_asks(status: StatusCode) {
+        assert_eq!(
+            refused(status, Some(Duration::from_secs(7))),
+            Delivery::NotStoredYet {
+                reason: format!("upstream answered {status}"),
+                retry_after: Some(Duration::from_secs(7)),
+            }
+        );
+    }
+
+    #[test]
+    fn a_report_that_could_not_be_sent_is_retried() {
+        assert_eq!(
+            Delivery::from(Err(UsageReportsNotStored::Unsent(
+                "connection refused".into()
+            ))),
+            Delivery::NotStoredYet {
+                reason: "connection refused".into(),
+                retry_after: None,
+            }
+        );
+    }
+
+    #[test]
+    fn full_jitter_waits_no_longer_than_the_limit() {
+        for limit in [
+            Duration::ZERO,
+            Duration::from_millis(1),
+            Duration::from_secs(1),
+            Duration::from_secs(300),
+        ] {
+            for _ in 0..1_000 {
+                assert!(full_jitter(limit) <= limit);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn keeps_a_report_while_there_is_no_validated_backend_token() {
+        let unleash_client = UnleashClient::from_url_with_backing_client(
+            url::Url::parse("http://localhost:1").expect("a valid URL"),
+            "Authorization".into(),
+            reqwest::Client::new(),
+            ClientMetaInformation {
+                app_name: "usage-tests".into(),
+                instance_id: edge_id(),
+                connection_id: edge_id(),
+            },
+        );
+        let report = Reporter::new(edge_id(), Hosting::SelfHosted).report(sealed_between(
+            0,
+            60_000,
+            OpenWindow::default(),
+        ));
+
+        assert_eq!(
+            send_upstream(&unleash_client, &TokenCache::default(), &report).await,
+            Delivery::NotStoredYet {
+                reason: "no validated backend token to send it with".into(),
+                retry_after: None,
+            }
+        );
     }
 
     const V1_TOKEN: &str =
@@ -1228,7 +1592,7 @@ mod tests {
         ));
 
         assert_eq!(
-            serde_json::to_value(UsageReports::from(report)).expect("usage reports serialize"),
+            serde_json::to_value(UsageReports::from(&report)).expect("usage reports serialize"),
             json!({
                 "reports": [{
                     "report": {
@@ -1241,21 +1605,6 @@ mod tests {
                     "via": []
                 }]
             })
-        );
-    }
-
-    #[test]
-    fn numbers_reports_from_zero_up_under_the_same_edge_id() {
-        let mut reporter = Reporter::new(edge_id(), Hosting::SelfHosted);
-
-        let reports: Vec<(Ulid, u64)> = (0..3)
-            .map(|_| reporter.report(sealed_between(0, 60_000, OpenWindow::default())))
-            .map(|report| (report.edge_id, report.seq))
-            .collect();
-
-        assert_eq!(
-            reports,
-            vec![(edge_id(), 0), (edge_id(), 1), (edge_id(), 2)]
         );
     }
 
