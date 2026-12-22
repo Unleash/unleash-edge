@@ -1,6 +1,6 @@
 use crate::refresh_metrics::{
-    DELTA_SOURCE, initialize_feature_refresh_metrics, observe_applied_state,
-    observe_feature_refresh_error, observe_feature_state_warnings,
+    DELTA_SOURCE, initialize_feature_refresh_metrics, observe_feature_refresh_error,
+    observe_feature_state_warnings, observe_refresh,
 };
 use crate::{TokenRefreshSet, TokenRefreshStatus, client_application_from_token_and_name};
 use anyhow::Context;
@@ -479,9 +479,10 @@ impl DeltaRefresher {
                 new_state
             });
         if publish_snapshot && let Some(environment_state) = self.features_cache.get(&key) {
-            observe_applied_state(
+            observe_refresh(
                 refresh_token.environment.as_deref().unwrap_or("*"),
                 &environment_state,
+                max_event_id,
             );
         }
     }
@@ -745,10 +746,6 @@ mod tests {
             edge_instance_data: Arc::new(edge_instance_data_for_delta_refresher_test()),
         });
         let mut delta_features = ClientFeatures::create_from_delta(&revision(1));
-        delta_features.meta = Some(unleash_types::client_features::Meta {
-            revision_id: Some(1),
-            ..Default::default()
-        });
         let token =
             EdgeToken::try_from("*:development.abcdefghijklmnopqrstuvwxyz".to_string()).unwrap();
         delta_refresher
@@ -774,8 +771,39 @@ mod tests {
             .value()
             .clone();
         delta_features.apply_delta(&revision(2));
-        delta_features.meta.as_mut().unwrap().revision_id = Some(2);
         assert_eq!(refreshed_features, delta_features);
+    }
+
+    #[tokio::test]
+    async fn revision_only_delta_preserves_client_response_bytes() {
+        use crate::refresh_metrics::applied_metrics;
+        use unleash_edge_feature_filters::{FeatureFilterSet, filter_client_features};
+
+        let (refresher, tokens) =
+            build_delta_refresher_for_stream_test(Url::parse("http://localhost").unwrap());
+        let token = EdgeToken::try_from("*:delta-etag.secret".to_string()).unwrap();
+        let env = token.environment.as_deref().unwrap();
+        tokens.insert(token.token.clone(), TokenRefresh::new(token.clone(), None));
+        let response = || {
+            let cached = refresher.features_cache.get(env).unwrap();
+            let body = filter_client_features(&cached, &FeatureFilterSet::default());
+            assert!(body.meta.is_none());
+            serde_json::to_vec(&body).unwrap()
+        };
+        refresher
+            .handle_client_features_delta_updated(&token, hydration_delta(1, &["flag"]), None)
+            .await;
+        let before = response();
+        let (revision, fingerprint) = applied_metrics(env);
+        assert_eq!(revision, 1);
+        let delta = ClientFeaturesDelta {
+            events: vec![feature_updated_event(2, "flag")],
+        };
+        refresher
+            .handle_client_features_delta_updated(&token, delta, None)
+            .await;
+        assert_eq!(response(), before);
+        assert_eq!(applied_metrics(env), (2, fingerprint));
     }
 
     #[tokio::test]
@@ -793,16 +821,7 @@ mod tests {
             )
             .await;
 
-        let metrics = prometheus::gather();
-        let published = |name: &str| {
-            metrics.iter().any(|family| {
-                family.name() == name
-                    && family
-                        .get_metric()
-                        .iter()
-                        .any(|metric| metric.get_label().iter().any(|label| label.value() == env))
-            })
-        };
+        let published = |name| crate::refresh_metrics::scraped_gauge(env, name).is_some();
         assert!(published("edge_feature_state_fingerprint"));
         assert!(!published("edge_last_applied_revision_id"));
     }

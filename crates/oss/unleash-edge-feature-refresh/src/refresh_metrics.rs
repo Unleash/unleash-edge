@@ -128,17 +128,27 @@ pub fn observe_feature_refresh_error(environment: &str, kind: &str) {
 }
 
 pub fn observe_applied_state(environment: &str, environment_state: &ClientFeatures) {
+    let revision_id = environment_state
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.revision_id);
+    observe_refresh(environment, environment_state, revision_id);
+}
+
+// The cached response may retain metadata from an earlier full refresh.
+// Only the current update can tell us which revision was just applied.
+pub(crate) fn observe_refresh(
+    environment: &str,
+    environment_state: &ClientFeatures,
+    revision_id: Option<usize>,
+) {
     let fingerprint_value = fingerprint_sample(fingerprint(environment_state));
     let _guard = APPLIED.lock.lock().unwrap();
     APPLIED
         .fingerprint
         .with_label_values(&[environment])
         .set(fingerprint_value);
-    if let Some(revision_id) = environment_state
-        .meta
-        .as_ref()
-        .and_then(|meta| meta.revision_id)
-    {
+    if let Some(revision_id) = revision_id {
         APPLIED
             .revision
             .with_label_values(&[environment])
@@ -158,6 +168,23 @@ pub fn feature_state_warnings_total(environment: &str, source: &str) -> u64 {
     FEATURE_STATE_WARNINGS
         .with_label_values(&[environment, source])
         .get()
+}
+
+#[cfg(test)]
+pub(crate) fn scraped_gauge(environment: &str, name: &str) -> Option<f64> {
+    // Looking up the label on a gauge directly would create a missing series.
+    prometheus::gather()
+        .iter()
+        .find(|family| family.name() == name)
+        .and_then(|family| {
+            family.get_metric().iter().find(|metric| {
+                metric
+                    .get_label()
+                    .iter()
+                    .any(|label| label.value() == environment)
+            })
+        })
+        .map(|metric| metric.get_gauge().value())
 }
 
 #[cfg(test)]
@@ -196,8 +223,7 @@ mod tests {
 
     fn served_state(cache: &FeatureCache, key: &str) -> (Vec<u8>, u64) {
         let cached = cache.get(key).unwrap();
-        let mut response = filter_client_features(&cached, &FeatureFilterSet::default());
-        response.meta = None;
+        let response = filter_client_features(&cached, &FeatureFilterSet::default());
         (serde_json::to_vec(&response).unwrap(), fingerprint(&cached))
     }
 
@@ -327,7 +353,7 @@ mod tests {
         assert_eq!(read(), expected);
         assert_eq!(
             cache.get(key).unwrap().meta.as_ref().unwrap().revision_id,
-            Some(11)
+            Some(7)
         );
         cache.modify(key.into(), &token, ClientFeatures::default());
         assert_eq!(read().1, fingerprint(&ClientFeatures::default()));
@@ -343,17 +369,7 @@ mod tests {
     #[test]
     fn scrape_omits_unknown_revision_and_evicted_state() {
         let env = "fingerprint-scrape-test";
-        let sample = |name| {
-            prometheus::gather()
-                .iter()
-                .find(|f| f.name() == name)
-                .and_then(|f| {
-                    f.get_metric()
-                        .iter()
-                        .find(|m| m.get_label().iter().any(|l| l.value() == env))
-                })
-                .map(|m| m.get_gauge().value())
-        };
+        let sample = |name| scraped_gauge(env, name);
         let mut state = snapshot();
         observe_applied_state(env, &state);
         assert_eq!(sample("edge_last_applied_revision_id"), Some(7.0));

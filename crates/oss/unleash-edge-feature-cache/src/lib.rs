@@ -103,16 +103,12 @@ impl FeatureCache {
             .iter()
             .map(|event| event.get_event_id() as usize)
             .max();
-        {
-            let mut environment_state = self.features.entry(key.clone()).or_default();
-            environment_state.apply_delta(delta);
-            if revision_id.is_some() {
-                environment_state.meta = Some(unleash_types::client_features::Meta {
-                    revision_id,
-                    ..Default::default()
-                });
-            }
-        }
+        // Client-visible metadata contributes to the response ETag. Report the
+        // event ID separately so a revision-only delta leaves the body unchanged.
+        self.features
+            .entry(key.clone())
+            .or_default()
+            .apply_delta(delta);
         self.send_full_update(key);
         revision_id
     }
@@ -156,7 +152,7 @@ fn update_client_features(
         features: updated_features,
         segments,
         query: old.query.clone().or(update.query.clone()),
-        meta: update.meta.clone(),
+        meta: update.meta.clone().or_else(|| old.meta.clone()),
     }
 }
 

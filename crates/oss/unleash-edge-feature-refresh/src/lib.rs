@@ -7,8 +7,8 @@ pub mod refresh_metrics;
 
 use crate::delta_refresh::DeltaRefresher;
 use crate::refresh_metrics::{
-    FULL_SOURCE, forget_applied_state, initialize_feature_refresh_metrics, observe_applied_state,
-    observe_feature_state_warnings,
+    FULL_SOURCE, forget_applied_state, initialize_feature_refresh_metrics,
+    observe_feature_state_warnings, observe_refresh,
 };
 use chrono::{TimeDelta, Utc};
 use dashmap::DashMap;
@@ -428,9 +428,10 @@ impl FeatureRefresher {
                 new_state
             });
         if let Some(environment_state) = self.features_cache.get(&key) {
-            observe_applied_state(
+            observe_refresh(
                 refresh_token.environment.as_deref().unwrap_or("*"),
                 &environment_state,
+                revision_id,
             );
         }
     }
@@ -635,6 +636,44 @@ mod tests {
             .await;
 
         assert_eq!(feature_refresher.tokens_to_refresh.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn full_refresh_without_metadata_preserves_response_but_clears_revision_gauge() {
+        let refresher = FeatureRefresher::default();
+        let token = EdgeToken::try_from("*:polling-etag.secret".to_string()).unwrap();
+        let environment = token.environment.as_deref().unwrap();
+        refresher
+            .tokens_to_refresh
+            .insert(token.token.clone(), TokenRefresh::new(token.clone(), None));
+        let response = || {
+            let cached = refresher.features_cache.get(environment).unwrap();
+            serde_json::to_vec(&filter_client_features(
+                &cached,
+                &FeatureFilterSet::default(),
+            ))
+            .unwrap()
+        };
+        let revision =
+            || refresh_metrics::scraped_gauge(environment, "edge_last_applied_revision_id");
+        let mut features = ClientFeatures {
+            meta: Some(unleash_types::client_features::Meta {
+                revision_id: Some(7),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        refresher
+            .handle_client_features_updated(&token, features.clone(), None)
+            .await;
+        let before = response();
+        assert_eq!(revision(), Some(7.0));
+        features.meta = None;
+        refresher
+            .handle_client_features_updated(&token, features, None)
+            .await;
+        assert_eq!(response(), before);
+        assert_eq!(revision(), None);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1107,7 +1146,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        observe_applied_state(env, &snapshot);
+        refresh_metrics::observe_applied_state(env, &snapshot);
         let before = refresh_metrics::applied_metrics(env);
         features.insert(cache_key(&denied), snapshot);
         engines.insert(cache_key(&denied), EngineState::default());
