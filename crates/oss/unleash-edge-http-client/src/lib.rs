@@ -10,7 +10,8 @@ use p12_keystore::Pkcs12ImportPolicy;
 use prometheus::{HistogramVec, IntGaugeVec, Opts, register_histogram_vec, register_int_gauge_vec};
 use reqwest::header::HeaderMap;
 use reqwest::{Client, ClientBuilder, Identity, RequestBuilder, header};
-use serde::{Deserialize, Serialize};
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Deserializer, Serialize};
 use std::fs;
 use std::fs::File;
 use std::io::{BufReader, Read};
@@ -713,9 +714,9 @@ impl UnleashClient {
         &self,
         reports: &impl Serialize,
         token: &str,
-    ) -> Result<(), UsageReportsNotStored> {
+    ) -> Result<Vec<UsageReportResult>, UsageReportsNotStored> {
         let body =
-            gzip_json(reports).map_err(|error| UsageReportsNotStored::Unsent(error.to_string()))?;
+            gzip_json(reports).map_err(|error| UsageReportsNotStored::Failed(error.to_string()))?;
         let response = self
             .backing_client
             .post(self.urls.client_usage_url.to_string())
@@ -727,17 +728,21 @@ impl UnleashClient {
             .send()
             .await
             .map_err(|error| {
-                UsageReportsNotStored::Unsent(format!("Failed to send usage reports: {error:?}"))
+                UsageReportsNotStored::Failed(format!("Failed to send usage reports: {error:?}"))
             })?;
         let status = response.status();
-        if status.is_success() {
-            Ok(())
-        } else {
-            Err(UsageReportsNotStored::Refused {
+        if !status.is_success() {
+            return Err(UsageReportsNotStored::Refused {
                 status,
                 retry_after: retry_after(response.headers()),
-            })
+            });
         }
+        let UsageReportResults { results } = response.json().await.map_err(|error| {
+            UsageReportsNotStored::Failed(format!(
+                "upstream answered {status}, but its results could not be read: {error}"
+            ))
+        })?;
+        Ok(results)
     }
 
     #[tracing::instrument(skip(self, instance_data, token))]
@@ -872,13 +877,53 @@ impl UnleashClient {
     }
 }
 
+#[derive(Deserialize)]
+struct UsageReportResults {
+    results: Vec<UsageReportResult>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageReportResult {
+    pub edge_id: Ulid,
+    pub seq: u64,
+    pub status: UsageReportStatus,
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub warnings: UsageReportWarnings,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UsageReportStatus {
+    Accepted,
+    Duplicate,
+    Queued,
+    Rejected,
+    #[serde(untagged)]
+    Unknown(String),
+}
+
+#[derive(Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UsageReportWarnings {
+    #[serde(deserialize_with = "count_entries")]
+    pub dropped_token_keys: usize,
+    #[serde(deserialize_with = "count_entries")]
+    pub dropped_interval_buckets: usize,
+}
+
+fn count_entries<'de, D: Deserializer<'de>>(list: D) -> Result<usize, D::Error> {
+    Vec::<IgnoredAny>::deserialize(list).map(|entries| entries.len())
+}
+
 #[derive(Debug)]
 pub enum UsageReportsNotStored {
     Refused {
         status: StatusCode,
         retry_after: Option<std::time::Duration>,
     },
-    Unsent(String),
+    Failed(String),
 }
 
 impl std::fmt::Display for UsageReportsNotStored {
@@ -887,7 +932,7 @@ impl std::fmt::Display for UsageReportsNotStored {
             UsageReportsNotStored::Refused { status, .. } => {
                 write!(f, "upstream answered {status}")
             }
-            UsageReportsNotStored::Unsent(reason) => f.write_str(reason),
+            UsageReportsNotStored::Failed(reason) => f.write_str(reason),
         }
     }
 }
@@ -917,13 +962,18 @@ mod tests {
     use super::*;
     use axum::body::Bytes;
     use axum::extract::State;
+    use axum::response::IntoResponse;
     use flate2::read::GzDecoder;
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
 
     type ReceivedPost = Arc<Mutex<Option<(HeaderMap, Bytes)>>>;
 
-    fn upstream_recording_usage_posts(status: StatusCode) -> (axum_test::TestServer, ReceivedPost) {
+    const EDGE_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+    fn upstream_recording_usage_posts(
+        answer: impl IntoResponse + Clone + Send + Sync + 'static,
+    ) -> (axum_test::TestServer, ReceivedPost) {
         let received = ReceivedPost::default();
         let router =
             axum::Router::new()
@@ -934,7 +984,7 @@ mod tests {
                               headers: HeaderMap,
                               body: Bytes| async move {
                             *received.lock().unwrap() = Some((headers, body));
-                            status
+                            answer
                         },
                     ),
                 )
@@ -961,7 +1011,8 @@ mod tests {
 
     #[tokio::test]
     async fn posts_usage_reports_gzipped_with_the_token() {
-        let (upstream, received) = upstream_recording_usage_posts(StatusCode::OK);
+        let (upstream, received) =
+            upstream_recording_usage_posts(axum::Json(json!({"results": []})));
         let reports = json!({"reports": [{"report": {"seq": 0}, "via": []}]});
 
         client_for(&upstream)
@@ -994,6 +1045,101 @@ mod tests {
             ),
             "expected the 404 to come back as an error, got {result:?}"
         );
+    }
+
+    async fn results_answered_with(
+        answer: impl IntoResponse + Clone + Send + Sync + 'static,
+    ) -> Result<Vec<UsageReportResult>, UsageReportsNotStored> {
+        let (upstream, _) = upstream_recording_usage_posts(answer);
+        client_for(&upstream)
+            .send_usage_reports(&json!({"reports": []}), "*:development.backend-token")
+            .await
+    }
+
+    fn result(seq: u64, status: UsageReportStatus) -> UsageReportResult {
+        UsageReportResult {
+            edge_id: EDGE_ID.parse().expect("a valid ULID"),
+            seq,
+            status,
+            reason: None,
+            warnings: UsageReportWarnings::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn reads_the_result_of_each_usage_report() {
+        let results = results_answered_with(axum::Json(json!({"results": [
+            {"edgeId": EDGE_ID, "seq": 0, "status": "accepted"},
+            {"edgeId": EDGE_ID, "seq": 1, "status": "duplicate"},
+            {"edgeId": EDGE_ID, "seq": 2, "status": "queued"},
+            {"edgeId": EDGE_ID, "seq": 3, "status": "rejected", "reason": "period ends before it starts"},
+            {"edgeId": EDGE_ID, "seq": 4, "status": "postponed"},
+        ]})))
+        .await
+        .expect("the results are readable");
+
+        assert_eq!(
+            results,
+            vec![
+                result(0, UsageReportStatus::Accepted),
+                result(1, UsageReportStatus::Duplicate),
+                result(2, UsageReportStatus::Queued),
+                UsageReportResult {
+                    reason: Some("period ends before it starts".into()),
+                    ..result(3, UsageReportStatus::Rejected)
+                },
+                result(4, UsageReportStatus::Unknown("postponed".into())),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn counts_the_keys_upstream_left_out_of_a_usage_report() {
+        let results = results_answered_with(axum::Json(json!({"results": [{
+            "edgeId": EDGE_ID,
+            "seq": 0,
+            "status": "accepted",
+            "warnings": {
+                "droppedTokenKeys": ["*:development.one", "*:development.two"],
+                "droppedIntervalBuckets": [
+                    {"tokenKey": "v1:*:development.one", "counter": "features", "bucket": "fast"}
+                ],
+            },
+        }]})))
+        .await
+        .expect("the results are readable");
+
+        assert_eq!(
+            results[0].warnings,
+            UsageReportWarnings {
+                dropped_token_keys: 2,
+                dropped_interval_buckets: 1,
+            }
+        );
+    }
+
+    async fn failure_when_answered_with(body: &'static str) -> String {
+        match results_answered_with(body).await {
+            Err(UsageReportsNotStored::Failed(reason)) => reason,
+            other => panic!("expected a failed send, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn fails_without_quoting_the_body_when_the_results_cannot_be_read() {
+        for body in [
+            "<html>secret</html>",
+            r#"{"answers": "secret"}"#,
+            r#"{"results": "secret"}"#,
+        ] {
+            let reason = failure_when_answered_with(body).await;
+
+            assert!(
+                reason.starts_with("upstream answered 200 OK, but its results could not be read"),
+                "unexpected reason: {reason}"
+            );
+            assert!(!reason.contains("secret"), "the body leaked: {reason}");
+        }
     }
 
     async fn retry_after_answered_with(value: &'static str) -> Option<std::time::Duration> {

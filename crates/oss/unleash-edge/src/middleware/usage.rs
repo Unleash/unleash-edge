@@ -22,7 +22,9 @@ use tracing::{error, warn};
 use ulid::Ulid;
 use unleash_edge_cli::EdgeMode;
 use unleash_edge_http_client::instance_data::find_first_valid_token;
-use unleash_edge_http_client::{UnleashClient, UsageReportsNotStored};
+use unleash_edge_http_client::{
+    UnleashClient, UsageReportResult, UsageReportStatus, UsageReportWarnings, UsageReportsNotStored,
+};
 use unleash_edge_types::headers::UNLEASH_INTERVAL;
 use unleash_edge_types::metrics::instance_data::Hosting;
 use unleash_edge_types::tokens::{EdgeToken, redacted_token};
@@ -487,6 +489,21 @@ where
                     pending_reports.remove(seq);
                     backoff.reset();
                 }
+                Delivery::StoredInPart(left_out) => {
+                    warn!(
+                        "Upstream stored usage report {seq} of Edge {edge_id} without {} malformed token keys and {} malformed interval buckets",
+                        left_out.dropped_token_keys, left_out.dropped_interval_buckets
+                    );
+                    pending_reports.remove(seq);
+                    backoff.reset();
+                }
+                Delivery::Rejected(reason) => {
+                    warn!(
+                        "Dropped usage report {seq} of Edge {edge_id}: upstream rejected it: {reason}"
+                    );
+                    pending_reports.remove(seq);
+                    backoff.reset();
+                }
                 Delivery::Unstorable(reason) => {
                     warn!("Dropped usage report {seq} of Edge {edge_id}: {reason}");
                     pending_reports.remove(seq);
@@ -516,6 +533,8 @@ where
 #[derive(Debug, PartialEq)]
 enum Delivery {
     Stored,
+    StoredInPart(UsageReportWarnings),
+    Rejected(String),
     Unstorable(String),
     Blocked(String),
     NotStoredYet {
@@ -524,11 +543,49 @@ enum Delivery {
     },
 }
 
-impl From<Result<(), UsageReportsNotStored>> for Delivery {
-    fn from(result: Result<(), UsageReportsNotStored>) -> Self {
-        let Err(error) = result else {
-            return Delivery::Stored;
-        };
+impl Delivery {
+    fn of(report: &QueuedReport, results: Vec<UsageReportResult>) -> Self {
+        results
+            .into_iter()
+            .find(|result| result.edge_id == report.edge_id && result.seq == report.seq)
+            .map_or_else(
+                || Delivery::unclear("upstream gave no result for it".into()),
+                Delivery::from,
+            )
+    }
+
+    fn unclear(reason: String) -> Self {
+        Delivery::NotStoredYet {
+            reason,
+            retry_after: None,
+        }
+    }
+}
+
+impl From<UsageReportResult> for Delivery {
+    fn from(result: UsageReportResult) -> Self {
+        match result.status {
+            UsageReportStatus::Accepted
+            | UsageReportStatus::Duplicate
+            | UsageReportStatus::Queued => {
+                if result.warnings == UsageReportWarnings::default() {
+                    Delivery::Stored
+                } else {
+                    Delivery::StoredInPart(result.warnings)
+                }
+            }
+            UsageReportStatus::Rejected => {
+                Delivery::Rejected(result.reason.unwrap_or_else(|| "no reason given".into()))
+            }
+            UsageReportStatus::Unknown(status) => {
+                Delivery::unclear(format!("upstream gave it the unknown status {status:?}"))
+            }
+        }
+    }
+}
+
+impl From<UsageReportsNotStored> for Delivery {
+    fn from(error: UsageReportsNotStored) -> Self {
         let reason = error.to_string();
         match error {
             UsageReportsNotStored::Refused {
@@ -543,7 +600,7 @@ impl From<Result<(), UsageReportsNotStored>> for Delivery {
                 reason,
                 retry_after,
             },
-            UsageReportsNotStored::Unsent(_) => Delivery::NotStoredYet {
+            UsageReportsNotStored::Failed(_) => Delivery::NotStoredYet {
                 reason,
                 retry_after: None,
             },
@@ -596,10 +653,13 @@ async fn send_upstream(
             retry_after: None,
         };
     };
-    unleash_client
+    match unleash_client
         .send_usage_reports(&UsageReports::from(report), &token)
         .await
-        .into()
+    {
+        Ok(results) => Delivery::of(report, results),
+        Err(error) => error.into(),
+    }
 }
 
 #[cfg(test)]
@@ -1542,15 +1602,111 @@ mod tests {
     }
 
     fn refused(status: StatusCode, retry_after: Option<Duration>) -> Delivery {
-        Delivery::from(Err(UsageReportsNotStored::Refused {
+        Delivery::from(UsageReportsNotStored::Refused {
             status,
             retry_after,
-        }))
+        })
+    }
+
+    fn result(seq: u64, status: UsageReportStatus) -> UsageReportResult {
+        UsageReportResult {
+            edge_id: edge_id(),
+            seq,
+            status,
+            reason: None,
+            warnings: UsageReportWarnings::default(),
+        }
+    }
+
+    fn delivery_of_first_report(results: Vec<UsageReportResult>) -> Delivery {
+        let report = report_with_tokens(&mut Reporter::new(edge_id(), Hosting::SelfHosted), 1);
+        let queued = QueuedReport::try_from(report).expect("a report serializes");
+        Delivery::of(&queued, results)
+    }
+
+    #[test_case(UsageReportStatus::Accepted ; "accepted")]
+    #[test_case(UsageReportStatus::Duplicate ; "duplicate")]
+    #[test_case(UsageReportStatus::Queued ; "queued")]
+    fn a_report_with_a_known_good_status_is_stored(status: UsageReportStatus) {
+        assert_eq!(
+            delivery_of_first_report(vec![result(0, status)]),
+            Delivery::Stored
+        );
     }
 
     #[test]
-    fn a_success_means_the_report_is_stored() {
-        assert_eq!(Delivery::from(Ok(())), Delivery::Stored);
+    fn a_rejected_report_keeps_the_reason_upstream_gave() {
+        let rejected = UsageReportResult {
+            reason: Some("period ends before it starts".into()),
+            ..result(0, UsageReportStatus::Rejected)
+        };
+
+        assert_eq!(
+            delivery_of_first_report(vec![rejected]),
+            Delivery::Rejected("period ends before it starts".into())
+        );
+    }
+
+    #[test]
+    fn a_report_with_an_unknown_status_is_retried() {
+        let unknown = result(0, UsageReportStatus::Unknown("postponed".into()));
+
+        assert_eq!(
+            delivery_of_first_report(vec![unknown]),
+            Delivery::unclear("upstream gave it the unknown status \"postponed\"".into())
+        );
+    }
+
+    #[test]
+    fn a_report_without_a_result_of_its_own_is_retried() {
+        let other_seq = result(1, UsageReportStatus::Accepted);
+        let other_edge = UsageReportResult {
+            edge_id: Ulid::nil(),
+            ..result(0, UsageReportStatus::Accepted)
+        };
+
+        assert_eq!(
+            delivery_of_first_report(vec![other_seq, other_edge]),
+            Delivery::unclear("upstream gave no result for it".into())
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[traced_test]
+    async fn drops_a_rejected_report_and_waits_one_second_again_after_it() {
+        let (attempts, _) = attempts_answered_with(
+            2,
+            vec![
+                not_stored_yet(),
+                Delivery::Rejected("period ends before it starts".into()),
+                not_stored_yet(),
+            ],
+        )
+        .await;
+
+        assert_eq!(attempts, vec![(0, 0), (0, 1), (1, 1), (1, 2)]);
+        assert!(logs_contain(
+            "Dropped usage report 0 of Edge 01ARZ3NDEKTSV4RRFFQ69G5FAV: upstream rejected it: period ends before it starts"
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[traced_test]
+    async fn removes_a_report_stored_in_part_and_logs_how_much_was_left_out() {
+        let stored_in_part = Delivery::from(UsageReportResult {
+            warnings: UsageReportWarnings {
+                dropped_token_keys: 2,
+                dropped_interval_buckets: 1,
+            },
+            ..result(0, UsageReportStatus::Accepted)
+        });
+
+        let (attempts, _) = attempts_answered_with(2, vec![stored_in_part]).await;
+
+        assert_eq!(attempts, vec![(0, 0), (1, 0)]);
+        assert!(logs_contain(
+            "Upstream stored usage report 0 of Edge 01ARZ3NDEKTSV4RRFFQ69G5FAV without 2 malformed token keys and 1 malformed interval buckets"
+        ));
     }
 
     #[test_case(StatusCode::BAD_REQUEST ; "bad request")]
@@ -1590,9 +1746,7 @@ mod tests {
     #[test]
     fn a_report_that_could_not_be_sent_is_retried() {
         assert_eq!(
-            Delivery::from(Err(UsageReportsNotStored::Unsent(
-                "connection refused".into()
-            ))),
+            Delivery::from(UsageReportsNotStored::Failed("connection refused".into())),
             Delivery::NotStoredYet {
                 reason: "connection refused".into(),
                 retry_after: None,
