@@ -85,11 +85,13 @@ static APPLIED: LazyLock<AppliedState> = LazyLock::new(|| {
     collector
 });
 
-fn fingerprint(environment_state: &ClientFeatures) -> i64 {
-    (content_hash(environment_state) >> 12) as i64
+const FINGERPRINT_GAUGE_BITS: u32 = 52;
+
+fn fingerprint_sample(fingerprint: u64) -> i64 {
+    (fingerprint >> (u64::BITS - FINGERPRINT_GAUGE_BITS)) as i64
 }
 
-fn content_hash(environment_state: &ClientFeatures) -> u64 {
+fn fingerprint(environment_state: &ClientFeatures) -> u64 {
     let mut hasher = Xxh3::new();
     let mut buffer = Vec::new();
     for feature in &environment_state.features {
@@ -126,7 +128,7 @@ pub fn observe_feature_refresh_error(environment: &str, kind: &str) {
 }
 
 pub fn observe_applied_state(environment: &str, environment_state: &ClientFeatures) {
-    let fingerprint_value = fingerprint(environment_state);
+    let fingerprint_value = fingerprint_sample(fingerprint(environment_state));
     let _guard = APPLIED.lock.lock().unwrap();
     APPLIED
         .fingerprint
@@ -192,7 +194,7 @@ mod tests {
         .unwrap()
     }
 
-    fn served_state(cache: &FeatureCache, key: &str) -> (Vec<u8>, i64) {
+    fn served_state(cache: &FeatureCache, key: &str) -> (Vec<u8>, u64) {
         let cached = cache.get(key).unwrap();
         let mut response = filter_client_features(&cached, &FeatureFilterSet::default());
         response.meta = None;
@@ -204,7 +206,7 @@ mod tests {
         let cache = FeatureCache::default();
         cache.insert("first".into(), snapshot());
         let expected = served_state(&cache, "first");
-        assert!((0..1_i64 << 52).contains(&expected.1));
+        assert!((0..1_i64 << 52).contains(&fingerprint_sample(expected.1)));
         let mut state = snapshot();
         assert_ne!(fingerprint(&state), expected.1);
         state.features.reverse();
@@ -335,7 +337,7 @@ mod tests {
 
     #[test]
     fn fingerprint_golden_value() {
-        assert_eq!(content_hash(&snapshot()), 8690552681331528511);
+        assert_eq!(fingerprint(&snapshot()), 8690552681331528511);
     }
 
     #[test]
@@ -360,7 +362,7 @@ mod tests {
         assert_eq!(sample("edge_last_applied_revision_id"), None);
         assert_eq!(
             sample("edge_feature_state_fingerprint"),
-            Some(fingerprint(&state) as f64)
+            Some(fingerprint_sample(fingerprint(&state)) as f64)
         );
         forget_applied_state(env);
         assert_eq!(sample("edge_feature_state_fingerprint"), None);
