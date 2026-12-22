@@ -1,4 +1,9 @@
 
+## [unleash-edge-v20.9.0] - 2026-12-22
+
+### 🚀 Features
+- expose a feature state fingerprint per Edge environment (#2177) (by @gastonfournier) - #2177
+
 ## [unleash-edge-v20.8.0] - 2026-12-21
 
 ## [unleash-edge-v20.7.0] - 2026-12-03
