@@ -8,7 +8,7 @@ use axum::response::Response;
 use dashmap::DashMap;
 use http::{HeaderMap, StatusCode};
 use rand::{RngExt, rng};
-use report::{Report, Reporter, UsageReports};
+use report::{QueuedReport, Report, Reporter, UsageReports};
 use serde::{Serialize, Serializer};
 use std::collections::VecDeque;
 use std::fmt;
@@ -354,7 +354,7 @@ pub(crate) fn create_usage_tasks(
             pending_reports,
             report_queued_receiver,
             Backoff::new(full_jitter),
-            move |report: Arc<Report>| {
+            move |report: Arc<QueuedReport>| {
                 let unleash_client = unleash_client.clone();
                 let token_cache = token_cache.clone();
                 async move { send_upstream(&unleash_client, &token_cache, &report).await }
@@ -391,18 +391,24 @@ fn create_swap_and_seal_usage_windows_task(
 }
 
 #[derive(Clone, Default)]
-struct PendingReports(Arc<Mutex<VecDeque<Arc<Report>>>>);
+struct PendingReports(Arc<Mutex<VecDeque<Arc<QueuedReport>>>>);
 
 impl PendingReports {
-    fn lock(&self) -> MutexGuard<'_, VecDeque<Arc<Report>>> {
+    fn lock(&self) -> MutexGuard<'_, VecDeque<Arc<QueuedReport>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn push(&self, report: Report) {
-        self.lock().push_back(Arc::new(report));
+        let (edge_id, seq) = (report.edge_id, report.seq);
+        match QueuedReport::try_from(report) {
+            Ok(queued) => self.lock().push_back(Arc::new(queued)),
+            Err(reason) => error!(
+                "Dropped usage report {seq} of Edge {edge_id}: it could not be turned into JSON: {reason}"
+            ),
+        }
     }
 
-    fn oldest(&self) -> Option<Arc<Report>> {
+    fn oldest(&self) -> Option<Arc<QueuedReport>> {
         self.lock().front().cloned()
     }
 
@@ -418,7 +424,7 @@ fn create_send_usage_reports_task<SendReport, Sending>(
     send: SendReport,
 ) -> BackgroundTask
 where
-    SendReport: Fn(Arc<Report>) -> Sending + Send + 'static,
+    SendReport: Fn(Arc<QueuedReport>) -> Sending + Send + 'static,
     Sending: Future<Output = Delivery> + Send,
 {
     Box::pin(async move {
@@ -536,7 +542,7 @@ fn full_jitter(limit: Duration) -> Duration {
 async fn send_upstream(
     unleash_client: &UnleashClient,
     token_cache: &TokenCache,
-    report: &Report,
+    report: &QueuedReport,
 ) -> Delivery {
     let Some(token) = find_first_valid_token(token_cache) else {
         return Delivery::NotStoredYet {
@@ -1042,7 +1048,7 @@ mod tests {
         swapping_and_sealing.abort();
     }
 
-    async fn seal_windows_counting(requests_per_window: &[u64]) -> Vec<Arc<Report>> {
+    async fn seal_windows_counting(requests_per_window: &[u64]) -> Vec<Arc<QueuedReport>> {
         let current_window = CurrentWindow::default();
         let pending_reports = PendingReports::default();
         let swapping_and_sealing = tokio::spawn(create_swap_and_seal_usage_windows_task(
@@ -1066,16 +1072,16 @@ mod tests {
         pending_reports.lock().drain(..).collect()
     }
 
-    fn report_json(report: &Report) -> serde_json::Value {
+    fn report_json(report: &QueuedReport) -> serde_json::Value {
         serde_json::to_value(report).expect("a report serializes")
     }
 
-    fn period_of(report: &Report) -> [u64; 2] {
+    fn period_of(report: &QueuedReport) -> [u64; 2] {
         serde_json::from_value(report_json(report)["period"].take())
             .expect("a period is two timestamps")
     }
 
-    fn frontend_requests_in(report: &Report) -> u64 {
+    fn frontend_requests_in(report: &QueuedReport) -> u64 {
         report_json(report)["tokens"][format!("v2:{SELECTOR}")]["frontend"]
             .as_u64()
             .unwrap_or(0)
@@ -1172,7 +1178,7 @@ mod tests {
             Backoff::new(full_jitter),
             {
                 let sent = sent.clone();
-                move |report: Arc<Report>| {
+                move |report: Arc<QueuedReport>| {
                     sent.lock()
                         .expect("no test panicked holding the lock")
                         .push((report.edge_id, report.seq));
@@ -1228,7 +1234,7 @@ mod tests {
             Backoff::new(|limit| limit),
             {
                 let attempts = attempts.clone();
-                move |report: Arc<Report>| {
+                move |report: Arc<QueuedReport>| {
                     attempts
                         .lock()
                         .expect("no test panicked holding the lock")
@@ -1431,14 +1437,13 @@ mod tests {
                 connection_id: edge_id(),
             },
         );
-        let reports = Reporter::new(edge_id(), Hosting::SelfHosted).build_reports(sealed_between(
-            0,
-            60_000,
-            OpenWindow::default(),
-        ));
+        let report = Reporter::new(edge_id(), Hosting::SelfHosted)
+            .build_reports(sealed_between(0, 60_000, OpenWindow::default()))
+            .remove(0);
+        let queued = QueuedReport::try_from(report).expect("a report serializes");
 
         assert_eq!(
-            send_upstream(&unleash_client, &TokenCache::default(), &reports[0]).await,
+            send_upstream(&unleash_client, &TokenCache::default(), &queued).await,
             Delivery::NotStoredYet {
                 reason: "no validated backend token to send it with".into(),
                 retry_after: None,
