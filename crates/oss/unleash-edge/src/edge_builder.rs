@@ -34,8 +34,8 @@ use unleash_edge_feature_refresh::delta_refresh::{
     DELTA_CACHE_LIMIT, DeltaRefresher, start_streaming_delta_background_task,
 };
 use unleash_edge_feature_refresh::refresh_metrics::{
-    HYDRATION_SOURCE, initialize_feature_refresh_metrics, observe_feature_state_warnings,
-    observe_last_applied_revision_id,
+    HYDRATION_SOURCE, initialize_feature_refresh_metrics, observe_applied_state,
+    observe_feature_state_warnings,
 };
 use unleash_edge_feature_refresh::{
     FeatureRefreshConfig, FeatureRefresher, HydratorType, start_refresh_features_background_task,
@@ -150,7 +150,11 @@ async fn get_data_source(args: &PersistenceArgs) -> Option<Arc<dyn EdgePersisten
     None
 }
 
-async fn hydrate_from_persistent_storage(cache: CacheContainer, storage: Arc<dyn EdgePersistence>) {
+async fn hydrate_from_persistent_storage(
+    cache: CacheContainer,
+    storage: Arc<dyn EdgePersistence>,
+    desired_envs: &HashSet<String>,
+) {
     let (token_cache, features_cache, delta_cache, engine_cache) = cache;
     let tokens = storage.load_tokens().await.unwrap_or_else(|error| {
         warn!("Failed to load tokens from cache {error:?}");
@@ -171,6 +175,9 @@ async fn hydrate_from_persistent_storage(cache: CacheContainer, storage: Arc<dyn
     });
 
     for (key, features) in features {
+        if !desired_envs.is_empty() && !desired_envs.contains(&key) {
+            continue;
+        }
         // A cache key can be a raw token. Only use explicit environment metadata
         // as a metric label, including when an old backup has no matching token.
         let environment = token_cache.iter().find_map(|token| {
@@ -181,7 +188,8 @@ async fn hydrate_from_persistent_storage(cache: CacheContainer, storage: Arc<dyn
         let environment = environment.as_deref().unwrap_or("*");
         initialize_feature_refresh_metrics(environment);
         debug!("Hydrating features for {key:?}");
-        features_cache.insert(key.clone(), features.clone());
+        features_cache.insert(key.clone(), features);
+        let features = features_cache.get(&key).expect("just restored features");
         let engine_state = EngineState::default();
 
         let warnings = engine_state.take_state(UpdateMessage::FullResponse(features.clone()));
@@ -190,9 +198,7 @@ async fn hydrate_from_persistent_storage(cache: CacheContainer, storage: Arc<dyn
             warn!("Failed to hydrate features for {key:?}: {warnings:?}");
         }
         engine_cache.insert(key.clone(), engine_state);
-        if let Some(revision_id) = features.meta.as_ref().and_then(|meta| meta.revision_id) {
-            observe_last_applied_revision_id(environment, revision_id);
-        }
+        observe_applied_state(environment, &features);
 
         if !features.features.is_empty() {
             delta_cache.insert_cache(
@@ -201,7 +207,7 @@ async fn hydrate_from_persistent_storage(cache: CacheContainer, storage: Arc<dyn
                     DeltaHydrationEvent {
                         event_id: *last_event_ids.get(&key).unwrap_or(&0),
                         features: features.features.clone(),
-                        segments: features.segments.unwrap_or_default(),
+                        segments: features.segments.clone().unwrap_or_default(),
                     },
                     DELTA_CACHE_LIMIT,
                 ),
@@ -314,6 +320,7 @@ pub async fn build_edge(
                 engine_cache.clone(),
             ),
             persistence,
+            &desired_envs,
         )
         .await;
     }
@@ -1175,6 +1182,12 @@ mod tests {
             .save_features(vec![(key.clone(), features.clone())])
             .await
             .unwrap();
+        persister
+            .save_tokens(vec![
+                unleash_edge_types::tokens::EdgeToken::try_from(format!("*:{key}.secret")).unwrap(),
+            ])
+            .await
+            .unwrap();
         let mut last_event_ids = HashMap::new();
         last_event_ids.insert(key.clone(), 42);
         persister.save_last_event_ids(last_event_ids).await.unwrap();
@@ -1188,6 +1201,7 @@ mod tests {
                 engine_cache.clone(),
             ),
             Arc::new(persister),
+            &Default::default(),
         )
         .await;
 
@@ -1230,6 +1244,7 @@ mod tests {
         super::hydrate_from_persistent_storage(
             (token_cache, features_cache, delta_cache, engine_cache),
             Arc::new(persister),
+            &Default::default(),
         )
         .await;
 
@@ -1359,13 +1374,19 @@ mod tests {
             .save_features(vec![(raw_key.to_string(), features)])
             .await
             .unwrap();
-        super::hydrate_from_persistent_storage(build_caches(), Arc::new(persister)).await;
+        super::hydrate_from_persistent_storage(
+            build_caches(),
+            Arc::new(persister),
+            &Default::default(),
+        )
+        .await;
 
         let metrics = prometheus::gather();
         for name in [
             "edge_feature_state_warnings_total",
             "edge_feature_refresh_errors_total",
             "edge_last_applied_revision_id",
+            "edge_feature_state_fingerprint",
         ] {
             let family = metrics.iter().find(|metric| metric.name() == name).unwrap();
             assert!(family.get_metric().iter().any(|metric| {
