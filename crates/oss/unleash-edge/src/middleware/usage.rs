@@ -377,10 +377,13 @@ fn create_swap_and_seal_usage_windows_task(
             ticks.tick().await;
             let sealed_at = SystemTime::now();
             let old_window = current_window.swap().await;
-            pending_reports.push(reporter.report(old_window.seal(Period {
+            let sealed_window = old_window.seal(Period {
                 from: opened_at,
                 to: sealed_at,
-            })));
+            });
+            for report in reporter.build_reports(sealed_window) {
+                pending_reports.push(report);
+            }
             report_queued.send_replace(());
             opened_at = sealed_at;
         }
@@ -1112,6 +1115,32 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn queues_every_report_of_a_big_window_in_order() {
+        let current_window = CurrentWindow::default();
+        let pending_reports = PendingReports::default();
+        let swapping_and_sealing = tokio::spawn(create_swap_and_seal_usage_windows_task(
+            current_window.clone(),
+            Reporter::new(edge_id(), Hosting::SelfHosted),
+            pending_reports.clone(),
+            watch::Sender::new(()),
+        ));
+        for number in 0..2_000 {
+            let token = TokenKey::V1(format!("default:development.{number:064}"));
+            current_window.count(&token, BillableRequest::Frontend);
+        }
+
+        sleep(WINDOW_LENGTH + Duration::from_secs(1)).await;
+        swapping_and_sealing.abort();
+
+        let seqs: Vec<u64> = pending_reports
+            .lock()
+            .iter()
+            .map(|report| report.seq)
+            .collect();
+        assert_eq!(seqs, vec![0, 1, 2]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn each_queued_report_starts_where_the_previous_one_ended() {
         let queued = seal_windows_counting(&[0, 0, 0]).await;
 
@@ -1185,7 +1214,9 @@ mod tests {
         let pending_reports = PendingReports::default();
         let mut reporter = Reporter::new(edge_id(), Hosting::SelfHosted);
         for _ in 0..reports {
-            pending_reports.push(reporter.report(sealed_between(0, 60_000, OpenWindow::default())));
+            for report in reporter.build_reports(sealed_between(0, 60_000, OpenWindow::default())) {
+                pending_reports.push(report);
+            }
         }
         let answers = Arc::new(Mutex::new(VecDeque::from(answers)));
         let attempts = Arc::new(Mutex::new(Vec::new()));
@@ -1400,14 +1431,14 @@ mod tests {
                 connection_id: edge_id(),
             },
         );
-        let report = Reporter::new(edge_id(), Hosting::SelfHosted).report(sealed_between(
+        let reports = Reporter::new(edge_id(), Hosting::SelfHosted).build_reports(sealed_between(
             0,
             60_000,
             OpenWindow::default(),
         ));
 
         assert_eq!(
-            send_upstream(&unleash_client, &TokenCache::default(), &report).await,
+            send_upstream(&unleash_client, &TokenCache::default(), &reports[0]).await,
             Delivery::NotStoredYet {
                 reason: "no validated backend token to send it with".into(),
                 retry_after: None,

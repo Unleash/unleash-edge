@@ -53,6 +53,7 @@ reqwest = { workspace = true }
 rustls = { workspace = true }
 rustls-pemfile = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 socket2 = { workspace = true }
 tokio = { workspace = true }
 tokio-rustls = { workspace = true }
@@ -92,4 +93,3 @@ axum-test = { workspace = true }
 test-case = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tracing-test = { workspace = true }
-serde_json = { workspace = true }

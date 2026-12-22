@@ -1,8 +1,11 @@
 use super::{BillableRequest, RequestCounts, SealedWindow, TokenKey};
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::mem;
 use ulid::Ulid;
 use unleash_edge_types::metrics::instance_data::Hosting;
+
+const MAX_BODY_BYTES: usize = 90 * 1024;
 
 pub(super) struct Reporter {
     edge_id: Ulid,
@@ -19,21 +22,42 @@ impl Reporter {
         }
     }
 
-    pub(super) fn report(&mut self, window: SealedWindow) -> Report {
+    pub(super) fn build_reports(&mut self, window: SealedWindow) -> Vec<Report> {
+        let period = window.period.epoch_ms();
+        let mut full_reports = Vec::new();
+        let mut report = self.start_report(period);
+        let mut body_bytes = report.body_bytes();
+
+        for (token, requests) in window.counts {
+            let counts = TokenCounts::from(requests);
+            let entry_bytes = json_bytes(&token) + ":".len() + json_bytes(&counts) + ",".len();
+            if body_bytes + entry_bytes > MAX_BODY_BYTES && !report.tokens.is_empty() {
+                full_reports.push(mem::replace(&mut report, self.start_report(period)));
+                body_bytes = report.body_bytes();
+            }
+            report.tokens.insert(token, counts);
+            body_bytes += entry_bytes;
+        }
+
+        full_reports.push(report);
+        full_reports
+    }
+
+    fn start_report(&mut self, period: [u64; 2]) -> Report {
         let seq = self.next_seq;
         self.next_seq += 1;
         Report {
             edge_id: self.edge_id,
             seq,
-            period: window.period.epoch_ms(),
+            period,
             origin: self.origin,
-            tokens: window
-                .counts
-                .into_iter()
-                .map(|(token, requests)| (token, TokenCounts::from(requests)))
-                .collect(),
+            tokens: BTreeMap::new(),
         }
     }
+}
+
+fn json_bytes(value: &impl Serialize) -> usize {
+    serde_json::to_vec(value).map_or(0, |json| json.len())
 }
 
 #[derive(Serialize)]
@@ -44,6 +68,12 @@ pub(super) struct Report {
     period: [u64; 2],
     origin: Hosting,
     tokens: BTreeMap<TokenKey, TokenCounts>,
+}
+
+impl Report {
+    fn body_bytes(&self) -> usize {
+        json_bytes(&UsageReports::from(self))
+    }
 }
 
 #[derive(Serialize)]
@@ -115,6 +145,12 @@ mod tests {
     use crate::middleware::usage::{IntervalBucket, OpenWindow};
     use serde_json::json;
 
+    fn only_report(window: SealedWindow) -> Report {
+        let mut reports = Reporter::new(edge_id(), Hosting::SelfHosted).build_reports(window);
+        assert_eq!(reports.len(), 1);
+        reports.remove(0)
+    }
+
     fn count_times(window: &OpenWindow, token: &TokenKey, request: BillableRequest, times: u64) {
         for _ in 0..times {
             window.count(token, request);
@@ -144,11 +180,7 @@ mod tests {
         count_times(&window, &v1, BillableRequest::Frontend, 6);
         count_times(&window, &TokenKey::Pretrusted, BillableRequest::Frontend, 7);
 
-        let report = Reporter::new(edge_id(), Hosting::SelfHosted).report(sealed_between(
-            1_764_064_800_000,
-            1_764_064_860_000,
-            window,
-        ));
+        let report = only_report(sealed_between(1_764_064_800_000, 1_764_064_860_000, window));
 
         assert_eq!(
             serde_json::to_value(&report).expect("a report serializes"),
@@ -177,11 +209,7 @@ mod tests {
 
     #[test]
     fn wraps_a_report_in_the_request_body_shape() {
-        let report = Reporter::new(edge_id(), Hosting::SelfHosted).report(sealed_between(
-            0,
-            60_000,
-            OpenWindow::default(),
-        ));
+        let report = only_report(sealed_between(0, 60_000, OpenWindow::default()));
 
         assert_eq!(
             serde_json::to_value(UsageReports::from(&report)).expect("usage reports serialize"),
@@ -202,15 +230,114 @@ mod tests {
 
     #[test]
     fn reports_an_empty_window_with_no_tokens() {
-        let report = Reporter::new(edge_id(), Hosting::SelfHosted).report(sealed_between(
-            0,
-            60_000,
-            OpenWindow::default(),
-        ));
+        let report = only_report(sealed_between(0, 60_000, OpenWindow::default()));
 
         assert_eq!(
             serde_json::to_value(&report).expect("a report serializes")["tokens"],
             json!({})
         );
+    }
+
+    const BIG_WINDOW_TOKENS: u64 = 2_000;
+
+    fn numbered_token(number: u64) -> TokenKey {
+        TokenKey::V1(format!("default:development.{number:064}"))
+    }
+
+    fn requests_from(number: u64) -> u64 {
+        number % 5 + 1
+    }
+
+    fn big_window() -> SealedWindow {
+        let window = OpenWindow::default();
+        for number in 0..BIG_WINDOW_TOKENS {
+            count_times(
+                &window,
+                &numbered_token(number),
+                BillableRequest::Frontend,
+                requests_from(number),
+            );
+        }
+        sealed_between(0, 60_000, window)
+    }
+
+    fn reports_of_big_window() -> Vec<Report> {
+        Reporter::new(edge_id(), Hosting::SelfHosted).build_reports(big_window())
+    }
+
+    fn sent_body_bytes(report: &Report) -> usize {
+        serde_json::to_string(&UsageReports::from(report))
+            .expect("usage reports serialize")
+            .len()
+    }
+
+    #[test]
+    fn splits_a_big_window_into_reports_that_fit_the_limit() {
+        let reports = reports_of_big_window();
+
+        assert!(reports.len() > 1);
+        for report in &reports {
+            assert!(sent_body_bytes(report) <= 90 * 1024);
+        }
+    }
+
+    #[test]
+    fn fills_every_report_but_the_last() {
+        let reports = reports_of_big_window();
+        let entry_bytes = format!(r#""v1:default:development.{:064}":{{"frontend":1}},"#, 0).len();
+
+        let (_, full_reports) = reports.split_last().expect("at least one report");
+        for report in full_reports {
+            assert!(sent_body_bytes(report) + entry_bytes >= 90 * 1024);
+        }
+    }
+
+    #[test]
+    fn puts_every_token_in_exactly_one_report_with_all_its_counts() {
+        let mut reported: Vec<(TokenKey, Option<u64>)> = reports_of_big_window()
+            .into_iter()
+            .flat_map(|report| report.tokens)
+            .map(|(token, counts)| (token, counts.frontend))
+            .collect();
+        reported.sort();
+
+        let counted: Vec<(TokenKey, Option<u64>)> = (0..BIG_WINDOW_TOKENS)
+            .map(|number| (numbered_token(number), Some(requests_from(number))))
+            .collect();
+        assert_eq!(reported, counted);
+    }
+
+    #[test]
+    fn numbers_the_reports_of_a_window_in_a_row_with_the_same_period() {
+        let mut reporter = Reporter::new(edge_id(), Hosting::SelfHosted);
+        let big = reporter.build_reports(big_window());
+        let next = reporter.build_reports(sealed_between(60_000, 120_000, OpenWindow::default()));
+
+        let numbered: Vec<(u64, [u64; 2])> = big
+            .iter()
+            .chain(&next)
+            .map(|report| (report.seq, report.period))
+            .collect();
+        let expected: Vec<(u64, [u64; 2])> = (0..)
+            .zip(big.iter().map(|_| [0, 60_000]).chain([[60_000, 120_000]]))
+            .collect();
+        assert_eq!(numbered, expected);
+    }
+
+    #[test]
+    fn gives_a_token_over_the_limit_a_report_of_its_own() {
+        let window = OpenWindow::default();
+        let too_big = numbered_token(0);
+        for bucket in 0..20_000 {
+            window.count(&too_big, BillableRequest::Features(IntervalBucket(bucket)));
+        }
+        window.count(&numbered_token(1), BillableRequest::Frontend);
+
+        let reports = Reporter::new(edge_id(), Hosting::SelfHosted)
+            .build_reports(sealed_between(0, 60_000, window));
+
+        let tokens_per_report: Vec<usize> =
+            reports.iter().map(|report| report.tokens.len()).collect();
+        assert_eq!(tokens_per_report, vec![1, 1]);
     }
 }
