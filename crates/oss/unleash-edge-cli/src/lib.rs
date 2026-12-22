@@ -166,6 +166,8 @@ pub enum PromAuth {
     Basic(String, String),
 }
 
+const DEFAULT_USAGE_PENDING_MAX_BYTES: usize = 64 * 1024 * 1024;
+
 /// Limits on token input from unauthenticated clients.
 #[derive(Args, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TokenLimitArgs {
@@ -294,6 +296,10 @@ pub struct EdgeArgs {
     /// If set to true, Edge counts billable requests per token and reports them to upstream's usage endpoint. This is an experimental feature and may change. Changes to this feature may not follow semantic versioning.
     #[clap(long, env, default_value_t = false, hide = true)]
     pub usage_reports: bool,
+
+    /// The most bytes of usage reports Edge keeps in memory while it waits for upstream to store them. When a new report does not fit, Edge drops the oldest ones, and their usage is lost. Only used with --usage-reports. This is an experimental feature and may change. Changes to this feature may not follow semantic versioning.
+    #[clap(long, env, default_value_t = DEFAULT_USAGE_PENDING_MAX_BYTES, value_parser = positive_usize, hide = true)]
+    pub usage_pending_max_bytes: usize,
 
     /// Sets the keep-alive timeout for connections from Edge to upstream
     #[clap(long, env, default_value_t = 15)]
@@ -1074,6 +1080,58 @@ mod tests {
         }
 
         assert!(parse_usage_reports(&[]));
+    }
+
+    fn parse_usage_pending_max_bytes(extra_args: &[&str]) -> Result<usize, clap::Error> {
+        let mut args = vec!["unleash-edge", "edge", "-u", "http://localhost:4242"];
+        args.extend_from_slice(extra_args);
+        let EdgeMode::Edge(args) = CliArgs::try_parse_from(args)?.mode else {
+            unreachable!();
+        };
+        Ok(args.usage_pending_max_bytes)
+    }
+
+    #[test]
+    fn usage_pending_max_bytes_defaults_to_64_mebibytes() {
+        assert_eq!(parse_usage_pending_max_bytes(&[]).unwrap(), 67_108_864);
+    }
+
+    #[test]
+    fn usage_pending_max_bytes_can_be_set_via_cli() {
+        assert_eq!(
+            parse_usage_pending_max_bytes(&["--usage-pending-max-bytes", "134217728"]).unwrap(),
+            134_217_728
+        );
+    }
+
+    #[test]
+    fn usage_pending_max_bytes_must_be_a_positive_number() {
+        for value in ["0", "-1", "64MiB"] {
+            assert!(
+                parse_usage_pending_max_bytes(&["--usage-pending-max-bytes", value]).is_err(),
+                "{value} was accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn usage_pending_max_bytes_can_be_set_via_environment() {
+        const CHILD_MARKER: &str = "EDGE_TEST_USAGE_PENDING_MAX_BYTES_ENV";
+        if std::env::var_os(CHILD_MARKER).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::usage_pending_max_bytes_can_be_set_via_environment",
+                ])
+                .env(CHILD_MARKER, "1")
+                .env("USAGE_PENDING_MAX_BYTES", "134217728")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            return;
+        }
+
+        assert_eq!(parse_usage_pending_max_bytes(&[]).unwrap(), 134_217_728);
     }
 
     #[test]

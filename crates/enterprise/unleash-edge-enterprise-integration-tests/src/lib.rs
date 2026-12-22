@@ -221,6 +221,7 @@ mod tests {
             ec2_instance_id: None,
             context_enricher: ContextEnricherConfig::Disabled,
             usage_window: None,
+            usage_pending_max_bytes: edge_args.usage_pending_max_bytes,
         })
         .await;
 
@@ -276,6 +277,7 @@ mod tests {
             ec2_instance_id: None,
             context_enricher: ContextEnricherConfig::Disabled,
             usage_window: None,
+            usage_pending_max_bytes: edge_args.usage_pending_max_bytes,
         })
         .await;
 

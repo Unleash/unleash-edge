@@ -1,5 +1,6 @@
 use super::{BillableRequest, RequestCounts, SealedWindow, TokenKey};
-use serde::Serialize;
+use serde::{Serialize, Serializer};
+use serde_json::value::{RawValue, to_raw_value};
 use std::collections::BTreeMap;
 use std::mem;
 use ulid::Ulid;
@@ -76,19 +77,49 @@ impl Report {
     }
 }
 
-#[derive(Serialize)]
-pub(super) struct UsageReports<'a> {
-    reports: Vec<ReportEnvelope<'a>>,
+pub(super) struct QueuedReport {
+    pub(super) edge_id: Ulid,
+    pub(super) seq: u64,
+    json: Box<RawValue>,
+}
+
+impl QueuedReport {
+    pub(super) fn bytes(&self) -> usize {
+        self.json.get().len()
+    }
+}
+
+impl TryFrom<Report> for QueuedReport {
+    type Error = serde_json::Error;
+
+    fn try_from(report: Report) -> Result<Self, Self::Error> {
+        Ok(QueuedReport {
+            edge_id: report.edge_id,
+            seq: report.seq,
+            json: to_raw_value(&report)?,
+        })
+    }
+}
+
+impl Serialize for QueuedReport {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.json.serialize(serializer)
+    }
 }
 
 #[derive(Serialize)]
-struct ReportEnvelope<'a> {
-    report: &'a Report,
+pub(super) struct UsageReports<'a, R> {
+    reports: Vec<ReportEnvelope<'a, R>>,
+}
+
+#[derive(Serialize)]
+struct ReportEnvelope<'a, R> {
+    report: &'a R,
     via: Vec<Ulid>,
 }
 
-impl<'a> From<&'a Report> for UsageReports<'a> {
-    fn from(report: &'a Report) -> Self {
+impl<'a, R> From<&'a R> for UsageReports<'a, R> {
+    fn from(report: &'a R) -> Self {
         UsageReports {
             reports: vec![ReportEnvelope {
                 report,
@@ -225,6 +256,26 @@ mod tests {
                     "via": []
                 }]
             })
+        );
+    }
+
+    #[test]
+    fn a_queued_report_is_sent_as_the_same_json_as_the_report_it_came_from() {
+        let window = OpenWindow::default();
+        window.count(
+            &TokenKey::V1(V1_TOKEN.into()),
+            BillableRequest::Features(IntervalBucket(0)),
+        );
+        window.count(&TokenKey::V2(SELECTOR.into()), BillableRequest::Frontend);
+        let report = only_report(sealed_between(0, 60_000, window));
+        let body_of_report =
+            serde_json::to_string(&UsageReports::from(&report)).expect("usage reports serialize");
+
+        let queued = QueuedReport::try_from(report).expect("a report serializes");
+
+        assert_eq!(
+            serde_json::to_string(&UsageReports::from(&queued)).expect("usage reports serialize"),
+            body_of_report
         );
     }
 

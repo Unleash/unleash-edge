@@ -203,6 +203,7 @@ pub async fn configure_server(args: CliArgs) -> EdgeResult<(Router, Vec<Backgrou
                 ec2_instance_id: edge_args.ec2_instance_id.clone(),
                 context_enricher: edge_args.into(),
                 usage_window: current_window.clone(),
+                usage_pending_max_bytes: edge_args.usage_pending_max_bytes,
             })
             .await?
         }
