@@ -83,6 +83,12 @@ pub(super) struct QueuedReport {
     json: Box<RawValue>,
 }
 
+impl QueuedReport {
+    pub(super) fn bytes(&self) -> usize {
+        self.json.get().len()
+    }
+}
+
 impl TryFrom<Report> for QueuedReport {
     type Error = serde_json::Error;
 

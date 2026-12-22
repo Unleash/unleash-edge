@@ -475,6 +475,7 @@ pub struct EdgeStateArgs {
     pub ec2_instance_id: Option<String>,
     pub context_enricher: ContextEnricherConfig,
     pub usage_window: Option<CurrentWindow>,
+    pub usage_pending_max_bytes: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -650,6 +651,7 @@ pub async fn build_edge_state(
             args.hosting_type,
             unleash_client.clone(),
             token_cache.clone(),
+            args.usage_pending_max_bytes,
         ));
     }
     let shutdown_args = ShutdownTaskArgs {
