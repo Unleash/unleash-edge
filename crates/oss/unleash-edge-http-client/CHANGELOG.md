@@ -1,4 +1,9 @@
 
+## [unleash-edge-v20.10.0] - 2026-12-23
+
+### 🚀 Features
+- retry usage reports until upstream stores them (#2189) (by @ppicom) - #2189
+
 ## [unleash-edge-v20.9.0] - 2026-12-22
 
 ## [unleash-edge-v20.8.0] - 2026-12-21

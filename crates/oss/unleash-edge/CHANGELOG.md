@@ -1,4 +1,11 @@
 
+## [unleash-edge-v20.10.0] - 2026-12-23
+
+### 🚀 Features
+- retry usage reports until upstream stores them (#2189) (by @ppicom) - #2189
+- split usage windows over 90 KB into several reports (#2190) (by @ppicom) - #2190
+- limit the memory unsent usage reports can take (#2191) (by @ppicom) - #2191
+
 ## [unleash-edge-v20.9.0] - 2026-12-22
 
 ### 🚀 Features

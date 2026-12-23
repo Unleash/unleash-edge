@@ -1,4 +1,6 @@
 
+## [unleash-edge-v20.10.0] - 2026-12-23
+
 ## [unleash-edge-v20.9.0] - 2026-12-22
 
 ### 🚀 Features

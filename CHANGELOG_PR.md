@@ -1,8 +1,11 @@
 
-## [unleash-edge-v20.9.0] - 2026-12-22
+## [unleash-edge-v20.10.0] - 2026-12-23
 
 ### 🚀 Features
-- expose a feature state fingerprint per Edge environment (#2177) (by @gastonfournier) - #2177
+- retry usage reports until upstream stores them (#2189) (by @ppicom) - #2189
+- split usage windows over 90 KB into several reports (#2190) (by @ppicom) - #2190
+- limit the memory unsent usage reports can take (#2191) (by @ppicom) - #2191
 
 ### 🛡️ Security
-- bump taiki-e/install-action from 2.91.3 to 2.91.4 (#2186) (by @dependabot[bot]) - #2186
+- bump taiki-e/install-action from 2.91.4 to 2.91.5 (#2200) (by @dependabot[bot]) - #2200
+- bump etag from 4.0.0 to 4.1.0 (#2199) (by @dependabot[bot]) - #2199
