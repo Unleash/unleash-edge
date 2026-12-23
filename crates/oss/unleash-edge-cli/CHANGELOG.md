@@ -1,4 +1,9 @@
 
+## [unleash-edge-v20.10.0] - 2026-12-23
+
+### 🚀 Features
+- limit the memory unsent usage reports can take (#2191) (by @ppicom) - #2191
+
 ## [unleash-edge-v20.9.0] - 2026-12-22
 
 ## [unleash-edge-v20.8.0] - 2026-12-21
