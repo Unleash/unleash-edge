@@ -1949,9 +1949,9 @@ dependencies = [
 
 [[package]]
 name = "etag"
-version = "4.0.0"
+version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4b3d0661a2ccddc26cba0b834e9b717959ed6fdd76c7129ee159c170a875bf44"
+checksum = "a151d70edd559c707901de5a65b29ff4c941abcb64b189880e03ca8325400566"
 dependencies = [
  "str-buf",
  "xxhash-rust",
