@@ -80,6 +80,7 @@ impl Report {
 pub(super) struct QueuedReport {
     pub(super) edge_id: Ulid,
     pub(super) seq: u64,
+    pub(super) period: [u64; 2],
     json: Box<RawValue>,
 }
 
@@ -96,6 +97,7 @@ impl TryFrom<Report> for QueuedReport {
         Ok(QueuedReport {
             edge_id: report.edge_id,
             seq: report.seq,
+            period: report.period,
             json: to_raw_value(&report)?,
         })
     }
