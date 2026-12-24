@@ -36,7 +36,6 @@ const DEFAULT_METRICS_INTERVAL_MS: u64 = 60_000;
 const METRICS_BUCKET_SIZE_MS: u64 = 60_000;
 const LONGEST_BUCKET_START_MS: u64 = 3_600_000;
 const WINDOW_LENGTH: Duration = Duration::from_secs(60);
-const MAX_RETRYABLE_ANSWERS: u32 = 10;
 const WRITER_POLL_INTERVAL: Duration = Duration::from_millis(1);
 
 pub(crate) async fn count_billable_requests(
@@ -436,57 +435,31 @@ impl PendingReports {
     }
 
     fn oldest(&self) -> Option<Arc<QueuedReport>> {
-        let queue = self.lock();
-        queue.reports.front().map(|pending| pending.report.clone())
+        self.lock().reports.front().cloned()
     }
 
     fn remove(&self, seq: u64) {
         let mut queue = self.lock();
-        if let Some(index) = queue
-            .reports
-            .iter()
-            .position(|pending| pending.report.seq == seq)
-        {
+        if let Some(index) = queue.reports.iter().position(|report| report.seq == seq) {
             queue.remove_at(index);
         }
     }
-
-    fn count_retryable_answer(&self, seq: u64) -> u32 {
-        let mut queue = self.lock();
-        let Some(pending) = queue
-            .reports
-            .iter_mut()
-            .find(|pending| pending.report.seq == seq)
-        else {
-            return 0;
-        };
-        pending.retryable_answers += 1;
-        pending.retryable_answers
-    }
-}
-
-struct PendingReport {
-    report: Arc<QueuedReport>,
-    retryable_answers: u32,
 }
 
 #[derive(Default)]
 struct ReportQueue {
-    reports: VecDeque<PendingReport>,
+    reports: VecDeque<Arc<QueuedReport>>,
     bytes: usize,
 }
 
 impl ReportQueue {
     fn push(&mut self, report: QueuedReport) {
         self.bytes += report.bytes();
-        self.reports.push_back(PendingReport {
-            report: Arc::new(report),
-            retryable_answers: 0,
-        });
+        self.reports.push_back(Arc::new(report));
     }
 
     fn remove_at(&mut self, index: usize) -> Option<Arc<QueuedReport>> {
-        let removed = self.reports.remove(index)?.report;
+        let removed = self.reports.remove(index)?;
         self.bytes = self.bytes.saturating_sub(removed.bytes());
         Some(removed)
     }
@@ -535,21 +508,6 @@ where
                     warn!("Dropped usage report {seq} of Edge {edge_id}: {reason}");
                     pending_reports.remove(seq);
                 }
-                Delivery::Retryable(reason) => {
-                    if pending_reports.count_retryable_answer(seq) >= MAX_RETRYABLE_ANSWERS {
-                        warn!(
-                            "Dropped usage report {seq} of Edge {edge_id} after {MAX_RETRYABLE_ANSWERS} retryable answers: {reason}"
-                        );
-                        pending_reports.remove(seq);
-                        backoff.reset();
-                        continue;
-                    }
-                    let wait = backoff.next_wait(None);
-                    warn!(
-                        "Upstream did not confirm that usage report {seq} of Edge {edge_id} was stored, retrying in {wait:?}: {reason}"
-                    );
-                    sleep(wait).await;
-                }
                 Delivery::Blocked(reason) => {
                     let wait = backoff.next_wait(None);
                     error!(
@@ -577,7 +535,6 @@ enum Delivery {
     Stored,
     StoredInPart(UsageReportWarnings),
     Rejected(String),
-    Retryable(String),
     Unstorable(String),
     Blocked(String),
     NotStoredYet {
@@ -592,9 +549,16 @@ impl Delivery {
             .into_iter()
             .find(|result| result.edge_id == report.edge_id && result.seq == report.seq)
             .map_or_else(
-                || Delivery::Retryable("upstream gave no result for it".into()),
+                || Delivery::unclear("upstream gave no result for it".into()),
                 Delivery::from,
             )
+    }
+
+    fn unclear(reason: String) -> Self {
+        Delivery::NotStoredYet {
+            reason,
+            retry_after: None,
+        }
     }
 }
 
@@ -613,7 +577,7 @@ impl From<UsageReportResult> for Delivery {
                 Delivery::Rejected(result.reason.unwrap_or_else(|| "no reason given".into()))
             }
             UsageReportStatus::Unknown(status) => {
-                Delivery::Retryable(format!("upstream gave it the unknown status {status:?}"))
+                Delivery::unclear(format!("upstream gave it the unknown status {status:?}"))
             }
         }
     }
@@ -1211,12 +1175,7 @@ mod tests {
         }
         swapping_and_sealing.abort();
 
-        let mut queue = pending_reports.lock();
-        queue
-            .reports
-            .drain(..)
-            .map(|pending| pending.report)
-            .collect()
+        pending_reports.lock().reports.drain(..).collect()
     }
 
     fn report_json(report: &QueuedReport) -> serde_json::Value {
@@ -1289,7 +1248,7 @@ mod tests {
             .lock()
             .reports
             .iter()
-            .map(|pending| pending.report.seq)
+            .map(|report| report.seq)
             .collect();
         assert_eq!(seqs, vec![0, 1, 2]);
     }
@@ -1531,11 +1490,7 @@ mod tests {
 
     fn seqs_queued(pending_reports: &PendingReports) -> Vec<u64> {
         let queue = pending_reports.lock();
-        queue
-            .reports
-            .iter()
-            .map(|pending| pending.report.seq)
-            .collect()
+        queue.reports.iter().map(|report| report.seq).collect()
     }
 
     #[test]
@@ -1693,17 +1648,20 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_status_is_a_retryable_answer() {
+    fn a_report_with_an_unknown_status_is_not_stored_yet() {
         let unknown = result(0, UsageReportStatus::Unknown("postponed".into()));
 
         assert_eq!(
             delivery_of_first_report(vec![unknown]),
-            Delivery::Retryable("upstream gave it the unknown status \"postponed\"".into())
+            Delivery::NotStoredYet {
+                reason: "upstream gave it the unknown status \"postponed\"".into(),
+                retry_after: None,
+            }
         );
     }
 
     #[test]
-    fn no_result_for_the_report_is_a_retryable_answer() {
+    fn a_report_without_a_result_of_its_own_is_not_stored_yet() {
         let other_seq = result(1, UsageReportStatus::Accepted);
         let other_edge = UsageReportResult {
             edge_id: Ulid::nil(),
@@ -1712,7 +1670,10 @@ mod tests {
 
         assert_eq!(
             delivery_of_first_report(vec![other_seq, other_edge]),
-            Delivery::Retryable("upstream gave no result for it".into())
+            Delivery::NotStoredYet {
+                reason: "upstream gave no result for it".into(),
+                retry_after: None,
+            }
         );
     }
 
@@ -1733,69 +1694,6 @@ mod tests {
         assert!(logs_contain(
             "Dropped usage report 0 of Edge 01ARZ3NDEKTSV4RRFFQ69G5FAV: upstream rejected it: period ends before it starts"
         ));
-    }
-
-    fn retryable_answers(times: usize) -> Vec<Delivery> {
-        std::iter::repeat_with(|| Delivery::Retryable("upstream gave no result for it".into()))
-            .take(times)
-            .collect()
-    }
-
-    #[tokio::test(start_paused = true)]
-    #[traced_test]
-    async fn keeps_a_report_after_nine_retryable_answers() {
-        let (attempts, _) = attempts_answered_with(1, retryable_answers(9)).await;
-
-        assert_eq!(seqs_sent(&attempts), vec![0; 10]);
-        assert_eq!(
-            seconds_between(&attempts),
-            vec![1, 2, 4, 8, 16, 32, 64, 128, 256]
-        );
-        assert!(logs_contain(
-            "Upstream did not confirm that usage report 0 of Edge 01ARZ3NDEKTSV4RRFFQ69G5FAV was stored, retrying in 1s: upstream gave no result for it"
-        ));
-        assert!(!logs_contain("Dropped usage report"));
-    }
-
-    #[tokio::test(start_paused = true)]
-    #[traced_test]
-    async fn drops_a_report_at_its_tenth_retryable_answer_and_waits_one_second_again() {
-        let mut answers = retryable_answers(10);
-        answers.push(not_stored_yet());
-
-        let (attempts, pending_reports) = attempts_answered_with(2, answers).await;
-
-        assert_eq!(seqs_sent(&attempts[..10]), vec![0; 10]);
-        assert_eq!(seqs_sent(&attempts[10..]), vec![1, 1]);
-        assert_eq!(seconds_between(&attempts[9..]), vec![0, 1]);
-        assert_eq!(pending_reports.lock().bytes, 0);
-        assert!(logs_contain(
-            "Dropped usage report 0 of Edge 01ARZ3NDEKTSV4RRFFQ69G5FAV after 10 retryable answers: upstream gave no result for it"
-        ));
-    }
-
-    #[tokio::test(start_paused = true)]
-    #[traced_test]
-    async fn failed_sends_do_not_count_as_retryable_answers() {
-        let mut answers = retryable_answers(5);
-        answers.push(not_stored_yet());
-        answers.extend(retryable_answers(4));
-
-        let (attempts, _) = attempts_answered_with(1, answers).await;
-
-        assert_eq!(seqs_sent(&attempts), vec![0; 11]);
-        assert!(!logs_contain("Dropped usage report"));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn counts_retryable_answers_for_each_report_apart() {
-        let mut answers = retryable_answers(9);
-        answers.push(Delivery::Stored);
-        answers.extend(retryable_answers(9));
-
-        let (attempts, _) = attempts_answered_with(2, answers).await;
-
-        assert_eq!(seqs_sent(&attempts), [[0; 10], [1; 10]].concat());
     }
 
     #[tokio::test(start_paused = true)]
