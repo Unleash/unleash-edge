@@ -1,3 +1,4 @@
+mod metrics;
 mod report;
 
 use arc_swap::ArcSwap;
@@ -7,6 +8,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use dashmap::DashMap;
 use http::{HeaderMap, StatusCode};
+use metrics::{CountResult, observe_billable_request, observe_handed_over_until};
 use rand::{RngExt, rng};
 use report::{QueuedReport, Report, Reporter, UsageReports};
 use serde::{Serialize, Serializer};
@@ -54,9 +56,14 @@ pub(crate) async fn count_billable_requests(
     else {
         return response;
     };
-    if let Some(key) = billed_token_key(token, uri.path()) {
-        current_window.count(&key, request);
-    }
+    let result = match billed_token_key(token, uri.path()) {
+        Some(key) => {
+            current_window.count(&key, request);
+            CountResult::Counted
+        }
+        None => CountResult::NoToken,
+    };
+    observe_billable_request(request, result);
     response
 }
 
@@ -344,6 +351,7 @@ pub(crate) fn create_usage_tasks(
     token_cache: Arc<TokenCache>,
     pending_max_bytes: usize,
 ) -> [BackgroundTask; 2] {
+    observe_handed_over_until(epoch_ms(SystemTime::now()));
     let pending_reports = PendingReports::new(pending_max_bytes);
     let (report_queued, report_queued_receiver) = watch::channel(());
     [
@@ -484,9 +492,10 @@ where
                 continue;
             };
             let (edge_id, seq) = (report.edge_id, report.seq);
+            let period = report.period;
             match send(report).await {
                 Delivery::Stored => {
-                    pending_reports.remove(seq);
+                    remove_stored(&pending_reports, seq, period);
                     backoff.reset();
                 }
                 Delivery::StoredInPart(left_out) => {
@@ -494,7 +503,7 @@ where
                         "Upstream stored usage report {seq} of Edge {edge_id} without {} malformed token keys and {} malformed interval buckets",
                         left_out.dropped_token_keys, left_out.dropped_interval_buckets
                     );
-                    pending_reports.remove(seq);
+                    remove_stored(&pending_reports, seq, period);
                     backoff.reset();
                 }
                 Delivery::Rejected(reason) => {
@@ -528,6 +537,17 @@ where
             }
         }
     })
+}
+
+fn remove_stored(pending_reports: &PendingReports, seq: u64, period: [u64; 2]) {
+    pending_reports.remove(seq);
+    let next_period = pending_reports.oldest().map(|next| next.period);
+    observe_handed_over_until(handed_over_until_ms(period, next_period));
+}
+
+fn handed_over_until_ms(stored_period: [u64; 2], next_period: Option<[u64; 2]>) -> u64 {
+    let [_, stored_end] = stored_period;
+    next_period.map_or(stored_end, |[next_start, _]| next_start.min(stored_end))
 }
 
 #[derive(Debug, PartialEq)]
@@ -1457,6 +1477,17 @@ mod tests {
         assert!(logs_contain(
             "Usage report 0 of Edge 01ARZ3NDEKTSV4RRFFQ69G5FAV was not stored, retrying in 1s: upstream answered 401 Unauthorized"
         ));
+    }
+
+    #[test_case(None, 120_000 ; "to the end of its period when nothing is waiting")]
+    #[test_case(Some([120_000, 180_000]), 120_000 ; "to the end of its period when the next window is waiting")]
+    #[test_case(Some([60_000, 120_000]), 60_000 ; "to the start of its period when more of a split window is waiting")]
+    #[test_case(Some([180_000, 240_000]), 120_000 ; "to the end of its period when the window after it was dropped")]
+    fn a_stored_report_hands_over(next_period: Option<[u64; 2]>, expected_ms: u64) {
+        assert_eq!(
+            handed_over_until_ms([60_000, 120_000], next_period),
+            expected_ms
+        );
     }
 
     fn report_with_tokens(reporter: &mut Reporter, tokens: usize) -> Report {
