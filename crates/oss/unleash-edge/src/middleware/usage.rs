@@ -603,13 +603,12 @@ impl From<UsageReportResult> for Delivery {
         match result.status {
             UsageReportStatus::Accepted
             | UsageReportStatus::Duplicate
-            | UsageReportStatus::Queued => {
-                if result.warnings == UsageReportWarnings::default() {
-                    Delivery::Stored
-                } else {
-                    Delivery::StoredInPart(result.warnings)
+            | UsageReportStatus::Queued => match result.warnings {
+                Some(warnings) if warnings != UsageReportWarnings::default() => {
+                    Delivery::StoredInPart(warnings)
                 }
-            }
+                _ => Delivery::Stored,
+            },
             UsageReportStatus::Rejected => {
                 Delivery::Rejected(result.reason.unwrap_or_else(|| "no reason given".into()))
             }
@@ -1659,7 +1658,7 @@ mod tests {
             seq,
             status,
             reason: None,
-            warnings: UsageReportWarnings::default(),
+            warnings: None,
         }
     }
 
@@ -1802,10 +1801,10 @@ mod tests {
     #[traced_test]
     async fn removes_a_report_stored_in_part_and_logs_how_much_was_left_out() {
         let stored_in_part = Delivery::from(UsageReportResult {
-            warnings: UsageReportWarnings {
+            warnings: Some(UsageReportWarnings {
                 dropped_token_keys: 2,
                 dropped_interval_buckets: 1,
-            },
+            }),
             ..result(0, UsageReportStatus::Accepted)
         });
 

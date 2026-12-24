@@ -12,6 +12,7 @@ use reqwest::header::HeaderMap;
 use reqwest::{Client, ClientBuilder, Identity, RequestBuilder, header};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_with::{DefaultOnError, serde_as};
 use std::fs;
 use std::fs::File;
 use std::io::{BufReader, Read};
@@ -882,6 +883,7 @@ struct UsageReportResults {
     results: Vec<UsageReportResult>,
 }
 
+#[serde_as]
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageReportResult {
@@ -889,8 +891,9 @@ pub struct UsageReportResult {
     pub seq: u64,
     pub status: UsageReportStatus,
     pub reason: Option<String>,
+    #[serde_as(as = "DefaultOnError")]
     #[serde(default)]
-    pub warnings: UsageReportWarnings,
+    pub warnings: Option<UsageReportWarnings>,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -1062,7 +1065,7 @@ mod tests {
             seq,
             status,
             reason: None,
-            warnings: UsageReportWarnings::default(),
+            warnings: None,
         }
     }
 
@@ -1111,11 +1114,35 @@ mod tests {
 
         assert_eq!(
             results[0].warnings,
-            UsageReportWarnings {
+            Some(UsageReportWarnings {
                 dropped_token_keys: 2,
                 dropped_interval_buckets: 1,
-            }
+            })
         );
+    }
+
+    #[tokio::test]
+    async fn reads_the_result_of_a_usage_report_whose_warnings_cannot_be_read() {
+        for warnings in [
+            json!(null),
+            json!("some keys were dropped"),
+            json!({"droppedTokenKeys": 2}),
+        ] {
+            let results = results_answered_with(axum::Json(json!({"results": [
+                {"edgeId": EDGE_ID, "seq": 0, "status": "accepted", "warnings": warnings},
+                {"edgeId": EDGE_ID, "seq": 1, "status": "duplicate"},
+            ]})))
+            .await
+            .expect("the results are readable");
+
+            assert_eq!(
+                results,
+                vec![
+                    result(0, UsageReportStatus::Accepted),
+                    result(1, UsageReportStatus::Duplicate),
+                ]
+            );
+        }
     }
 
     async fn failure_when_answered_with(body: &'static str) -> String {
