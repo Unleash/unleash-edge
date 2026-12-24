@@ -739,7 +739,7 @@ impl UnleashClient {
             });
         }
         let UsageReportResults { results } = response.json().await.map_err(|error| {
-            UsageReportsNotStored::Failed(format!(
+            UsageReportsNotStored::Unreadable(format!(
                 "upstream answered {status}, but its results could not be read: {error}"
             ))
         })?;
@@ -926,6 +926,7 @@ pub enum UsageReportsNotStored {
         status: StatusCode,
         retry_after: Option<std::time::Duration>,
     },
+    Unreadable(String),
     Failed(String),
 }
 
@@ -935,7 +936,9 @@ impl std::fmt::Display for UsageReportsNotStored {
             UsageReportsNotStored::Refused { status, .. } => {
                 write!(f, "upstream answered {status}")
             }
-            UsageReportsNotStored::Failed(reason) => f.write_str(reason),
+            UsageReportsNotStored::Unreadable(reason) | UsageReportsNotStored::Failed(reason) => {
+                f.write_str(reason)
+            }
         }
     }
 }
@@ -1147,8 +1150,8 @@ mod tests {
 
     async fn failure_when_answered_with(body: &'static str) -> String {
         match results_answered_with(body).await {
-            Err(UsageReportsNotStored::Failed(reason)) => reason,
-            other => panic!("expected a failed send, got {other:?}"),
+            Err(UsageReportsNotStored::Unreadable(reason)) => reason,
+            other => panic!("expected an unreadable answer, got {other:?}"),
         }
     }
 

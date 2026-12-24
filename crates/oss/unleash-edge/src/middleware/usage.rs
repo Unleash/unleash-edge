@@ -626,7 +626,8 @@ impl From<UsageReportsNotStored> for Delivery {
             UsageReportsNotStored::Refused {
                 status: StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE,
                 ..
-            } => Delivery::Unstorable(reason),
+            }
+            | UsageReportsNotStored::Unreadable(_) => Delivery::Unstorable(reason),
             UsageReportsNotStored::Refused {
                 status: StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND,
                 ..
@@ -1822,6 +1823,14 @@ mod tests {
         assert_eq!(
             refused(status, None),
             Delivery::Unstorable(format!("upstream answered {status}"))
+        );
+    }
+
+    #[test]
+    fn a_report_whose_answer_is_unreadable_is_unstorable() {
+        assert_eq!(
+            Delivery::from(UsageReportsNotStored::Unreadable("not JSON".into())),
+            Delivery::Unstorable("not JSON".into())
         );
     }
 
