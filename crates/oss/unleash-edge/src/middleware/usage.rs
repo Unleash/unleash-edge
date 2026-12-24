@@ -537,7 +537,7 @@ where
                 }
                 Delivery::Retryable(reason) => {
                     if pending_reports.count_retryable_answer(seq) >= MAX_RETRYABLE_ANSWERS {
-                        error!(
+                        warn!(
                             "Dropped usage report {seq} of Edge {edge_id} after {MAX_RETRYABLE_ANSWERS} retryable answers: {reason}"
                         );
                         pending_reports.remove(seq);
