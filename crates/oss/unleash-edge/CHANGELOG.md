@@ -1,4 +1,10 @@
 
+## [unleash-edge-v20.11.0] - 2026-12-25
+
+### 🚀 Features
+- act on the result of each usage report (#2195) (by @ppicom) - #2195
+- add metrics for usage reporting (#2206) (by @ppicom) - #2206
+
 ## [unleash-edge-v20.10.0] - 2026-12-23
 
 ### 🚀 Features
