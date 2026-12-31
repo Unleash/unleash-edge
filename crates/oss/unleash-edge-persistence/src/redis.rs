@@ -256,7 +256,10 @@ mod tests {
     use super::*;
     use ahash::HashMapExt;
     use redis::Client;
-    use std::{str::FromStr, time::Duration};
+    use std::{
+        str::FromStr,
+        time::{Duration, Instant},
+    };
     use testcontainers_modules::redis::RedisStack;
     use unleash_edge_types::{TokenType, tokens::EdgeToken};
     use unleash_types::client_features::{ClientFeature, ClientFeatures};
@@ -264,6 +267,8 @@ mod tests {
     use testcontainers::{ContainerAsync, runners::AsyncRunner};
 
     const TEST_TIMEOUT: Duration = std::time::Duration::from_millis(1000);
+    const REACHABLE_TIMEOUT: Duration = Duration::from_secs(10);
+    const REACHABLE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
     async fn setup_redis() -> (Client, String, ContainerAsync<RedisStack>) {
         let node = RedisStack::default()
@@ -276,7 +281,26 @@ mod tests {
             .expect("Could not get port");
         let url = format!("redis://127.0.0.1:{host_port}");
 
-        (Client::open(url.clone()).unwrap(), url, node)
+        let client = Client::open(url.clone()).unwrap();
+        wait_until_reachable_from_host(&client, &url).await;
+
+        (client, url, node)
+    }
+
+    async fn wait_until_reachable_from_host(client: &Client, url: &str) {
+        let deadline = Instant::now() + REACHABLE_TIMEOUT;
+        while let Err(err) = ping(client).await {
+            assert!(
+                Instant::now() < deadline,
+                "Redis at {url} was not reachable within {REACHABLE_TIMEOUT:?}: {err}"
+            );
+            tokio::time::sleep(REACHABLE_POLL_INTERVAL).await;
+        }
+    }
+
+    async fn ping(client: &Client) -> Result<String, RedisError> {
+        let mut conn = client.get_multiplexed_async_connection().await?;
+        conn.ping().await
     }
 
     #[tokio::test]

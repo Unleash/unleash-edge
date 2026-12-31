@@ -234,12 +234,27 @@ mod tests {
         use aws_sdk_s3::config::SharedCredentialsProvider;
 
         use std::str::FromStr;
+        use std::time::{Duration, Instant};
         use testcontainers::core::{IntoContainerPort, WaitFor};
         use testcontainers::{ContainerAsync, GenericImage, runners::AsyncRunner};
         use unleash_edge_types::errors::EdgeError;
         use unleash_edge_types::tokens::EdgeToken;
         use unleash_types::client_features::ClientFeature;
         use unleash_types::client_features::ClientFeatures;
+
+        const REACHABLE_TIMEOUT: Duration = Duration::from_secs(10);
+        const REACHABLE_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+        async fn wait_until_reachable_from_host(client: &s3::Client) {
+            let deadline = Instant::now() + REACHABLE_TIMEOUT;
+            while let Err(err) = client.list_buckets().send().await {
+                assert!(
+                    Instant::now() < deadline,
+                    "S3 was not reachable within {REACHABLE_TIMEOUT:?}: {err:?}"
+                );
+                tokio::time::sleep(REACHABLE_POLL_INTERVAL).await;
+            }
+        }
 
         async fn setup_s3_persister() -> (ContainerAsync<GenericImage>, S3Persister) {
             let floci = GenericImage::new("floci/floci", "2.6.0")
@@ -264,6 +279,7 @@ mod tests {
                 .build();
 
             let client = s3::Client::from_conf(config.clone());
+            wait_until_reachable_from_host(&client).await;
             client
                 .create_bucket()
                 .bucket(bucket_name)
