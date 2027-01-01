@@ -1,4 +1,9 @@
 
+## [unleash-edge-v20.11.0] - 2027-01-01
+
+### 🧪 Testing
+- wait for container ports before using them (#2197) (by @ppicom) - #2197
+
 ## [unleash-edge-v20.10.0] - 2026-12-23
 
 ## [unleash-edge-v20.9.0] - 2026-12-22
